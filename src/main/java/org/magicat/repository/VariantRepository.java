@@ -21,9 +21,10 @@ public interface VariantRepository extends MongoRepository<Variant, ObjectId> {
 
     <S extends Variant> List<S> findAllByMutation(String mutation);
 
+    @Query("{ '$or': [{ 'key': ?0 }, { 'keys': ?0 }] }")
     <S extends Variant> List<S> findAllByKey(String key);
 
-    @Query(value = "{ 'key': {$exists: false} }")
+    @Query(value = "{ 'key': null, 'keys.0': { $exists: false } }")
     <S extends Variant> List<S> findAllKeyless();
 
     <S extends Variant> List<S> findAllByGene(String gene);

@@ -21,7 +21,7 @@ public class CancerMap {
 
     private Integer[] pmIds;
 
-    private String synonyms = null;
+    private String synonyms;
 
     public String getCancerType() {
         return cancerType;

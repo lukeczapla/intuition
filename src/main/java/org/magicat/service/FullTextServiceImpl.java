@@ -65,10 +65,12 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
 
             Stream<Path> walk = Files.walk(Paths.get("PMC/" + pmId));
             List<String> files = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).collect(Collectors.toList());
+            walk.close();
             if (files.size() == 0) return false;
             walk = Files.walk(Paths.get("PMC/" + pmId));
 
             files = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).filter(s -> !s.endsWith(".tar.gz") && !s.endsWith(".pdf")).collect(Collectors.toList());
+            walk.close();
             walk = Files.walk(Paths.get("PMC/" + pmId));
             List<String> PDFfiles = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).filter(s -> s.endsWith(".pdf")).collect(Collectors.toList());
             if (PDFfiles.size() > 1) {
@@ -125,12 +127,13 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
                 Article a = articleRepository.findByPmId(fullText.getPmId());
                 if (a == null) {
                     log.info("Something went wrong");
+                    walk.close();
                     return false;
                 }
                 String oldText = toText(a);
                 a.setFulltext(fullText.getTextEntry());
                 log.info("Adding Item");
-                UpdateResponse updateResponse = solrClientTool.add("knowledge", SolrClientTool.randomId(), a.getTitle(), a.getAuthors(), "https://aimlcoe.mskcc.org/knowledge/getPDF/" + fullText.getPmId() + ".pdf", null, fullText.getTextEntry());
+                UpdateResponse updateResponse = solrClientTool.add("knowledge", SolrClientTool.randomId(), a.getTitle(), a.getAuthors(), "https://curationsystem.org/intuition/getPDF/" + fullText.getPmId() + ".pdf", null, fullText.getTextEntry());
                 log.info(updateResponse.toString());
                 Map<String, List<String>> articleMap = new HashMap<>();
                 Map<String, List<String>> extraMap = new HashMap<>();
@@ -162,6 +165,7 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
 
                 if (a.getFulltext() == null) {
                     log.error("No fulltext correctly retrieved, possible earlier exception, like detection of possible 'zip bomb'");
+                    walk.close();
                     return false;
                 }
 
@@ -177,8 +181,10 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
                 if (directory.exists()) {
                     if (!deleteDirectory(directory)) log.error("Could not delete the folder {}", "PMC/" + pmId);
                 }
+                walk.close();
                 return true;
             }
+            walk.close();
         } catch (IOException|SolrServerException e) {
             log.error(e.getMessage());
             return false;
@@ -207,12 +213,15 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
         List<String> paths = walk.filter(Files::isDirectory).map(p -> p.getFileName().toString()).collect(Collectors.toList());
         for (String path: paths) {
             if (path.equals("PMC") || path.equals("scratch")) continue;
+            walk.close();
             walk = Files.walk(Paths.get("PMC/"+path));
             List<String> files = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).collect(Collectors.toList());
             if (files.size() == 0) continue;
+            walk.close();
             walk = Files.walk(Paths.get("PMC/"+path));
 
             files = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).filter(s -> !s.endsWith(".tar.gz") && !s.endsWith(".pdf")).collect(Collectors.toList());
+            walk.close();
             walk = Files.walk(Paths.get("PMC/"+path));
             List<String> PDFfiles = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).filter(s -> s.endsWith(".pdf")).collect(Collectors.toList());
             if (PDFfiles.size() > 1) {
@@ -259,6 +268,7 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
                 Article a = articleRepository.findByPmId(fullText.getPmId());
                 if (a == null) {
                     log.error("Something went wrong");
+                    walk.close();
                     throw new IOException("No database item for Article " + fullText.getPmId());
                 }
                 a.setFulltext(fullText.getTextEntry());
@@ -294,6 +304,7 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
                 //System.out.println(fullText.getTextEntry());
             }
         }
+        walk.close();
     }
 
     @Override
@@ -442,7 +453,7 @@ public class FullTextServiceImpl implements org.magicat.service.FullTextService 
                             fullTextS.setResourceIds(new String[] { resourceIds[i] });
                             fullTextRepository.save(fullTextS);
                             log.info("Adding supplementary " + PDFcount + " for article " + a.getPmId());
-                            UpdateResponse updateResponse = solrClientTool.add("knowledge", SolrClientTool.randomId(), a.getTitle() + " SUPPLEMENTARY " + PDFcount, a.getAuthors(), "https://aimlcoe.mskcc.org/knowledge/getPDF/"+fullTextS.getPmId()+".pdf", null, fullTextS.getTextEntry());
+                            UpdateResponse updateResponse = solrClientTool.add("knowledge", SolrClientTool.randomId(), a.getTitle() + " SUPPLEMENTARY " + PDFcount, a.getAuthors(), "https://curationsystem.org/intuition/getPDF/"+fullTextS.getPmId()+".pdf", null, fullTextS.getTextEntry());
                             log.info(updateResponse.toString());
                             output.delete();
                             PDFcount++;

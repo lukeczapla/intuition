@@ -26,6 +26,9 @@ public class Variant {
     private String mutation;
 
     private String key;
+    @Getter
+    @Setter
+    private List<String> keys;
     @Indexed(unique = true)
     private String descriptor;
 
@@ -268,6 +271,10 @@ public class Variant {
 
     public void setNewScores(List<NewScore> newScores) {
         this.newScores = newScores;
+    }
+
+    public List<String> articleList() {
+        return newScores.stream().map(NewScore::getPmId).toList();
     }
 
     @AllArgsConstructor

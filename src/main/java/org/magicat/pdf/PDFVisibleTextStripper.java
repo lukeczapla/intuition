@@ -1,12 +1,6 @@
 package org.magicat.pdf;
-import java.awt.geom.Area;
-import java.awt.geom.GeneralPath;
-import java.awt.geom.Point2D;
-import java.io.IOException;
-import java.io.PrintStream;
-import java.util.ArrayList;
-import java.util.List;
 
+import org.apache.pdfbox.contentstream.PDFStreamEngine;
 import org.apache.pdfbox.contentstream.operator.MissingOperandException;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.contentstream.operator.OperatorProcessor;
@@ -20,6 +14,14 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 import org.apache.pdfbox.util.Matrix;
 import org.apache.pdfbox.util.Vector;
+
+import java.awt.geom.Area;
+import java.awt.geom.GeneralPath;
+import java.awt.geom.Point2D;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * <a href="https://stackoverflow.com/questions/47358127/remove-invisible-text-from-pdf-using-pdfbox">
@@ -182,7 +184,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
             // create a pair of coordinates for the transformation
             float x2 = w.floatValue() + x1;
             float y2 = h.floatValue() + y1;
+            PDFStreamEngine context = getContext();
 
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             Point2D p0 = context.transformedPoint(x1, y1);
             Point2D p1 = context.transformedPoint(x2, y1);
             Point2D p2 = context.transformedPoint(x2, y2);
@@ -209,6 +215,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
     public final class StrokePath extends OperatorProcessor {
         @Override
         public void process(Operator operator, List<COSBase> operands) throws IOException {
+            PDFStreamEngine context = getContext();
+
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             linePath.reset();
         }
 
@@ -316,6 +327,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
             }
             COSNumber x = (COSNumber) base0;
             COSNumber y = (COSNumber) base1;
+            PDFStreamEngine context = getContext();
+
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             Point2D.Float pos = context.transformedPoint(x.floatValue(), y.floatValue());
             linePath.moveTo(pos.x, pos.y);
         }
@@ -343,7 +359,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
             // append straight line segment from the current point to the point
             COSNumber x = (COSNumber) base0;
             COSNumber y = (COSNumber) base1;
+            PDFStreamEngine context = getContext();
 
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             Point2D.Float pos = context.transformedPoint(x.floatValue(), y.floatValue());
 
             linePath.lineTo(pos.x, pos.y);
@@ -370,7 +390,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
             COSNumber y2 = (COSNumber) operands.get(3);
             COSNumber x3 = (COSNumber) operands.get(4);
             COSNumber y3 = (COSNumber) operands.get(5);
+            PDFStreamEngine context = getContext();
 
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             Point2D.Float point1 = context.transformedPoint(x1.floatValue(), y1.floatValue());
             Point2D.Float point2 = context.transformedPoint(x2.floatValue(), y2.floatValue());
             Point2D.Float point3 = context.transformedPoint(x3.floatValue(), y3.floatValue());
@@ -397,7 +421,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
             COSNumber y1 = (COSNumber) operands.get(1);
             COSNumber x3 = (COSNumber) operands.get(2);
             COSNumber y3 = (COSNumber) operands.get(3);
+            PDFStreamEngine context = getContext();
 
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             Point2D.Float point1 = context.transformedPoint(x1.floatValue(), y1.floatValue());
             Point2D.Float point3 = context.transformedPoint(x3.floatValue(), y3.floatValue());
 
@@ -425,7 +453,11 @@ public class PDFVisibleTextStripper extends PDFTextStripper {
             COSNumber y3 = (COSNumber) operands.get(3);
 
             Point2D currentPoint = linePath.getCurrentPoint();
+            PDFStreamEngine context = getContext();
 
+            // old: context.getGraphicsState()
+            // new:
+            var gs = context.getGraphicsState();
             Point2D.Float point2 = context.transformedPoint(x2.floatValue(), y2.floatValue());
             Point2D.Float point3 = context.transformedPoint(x3.floatValue(), y3.floatValue());
 

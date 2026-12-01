@@ -1,12 +1,15 @@
 package org.magicat.controller;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +36,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.annotation.Secured;
@@ -118,13 +124,13 @@ public class VariantController {
         }
     }
 
-    @Secured("ROLE_USER")
     @RequestMapping(value = "/variant/question", method = RequestMethod.POST)
     public ResponseEntity<String> answerQuestion(@RequestBody Question question) {
         String modelName = "text-embedding-3-small";
 
         Variant variant = variantRepository.findByDescriptor(question.getDescriptor());
-        List<String> articleSet = variant.articleList();
+        if (variant == null) return ResponseEntity.notFound().build();
+        List<String> articleSet = variant.getNewScores() == null ? List.of() : variant.articleList();
 
         List<String> fullTexts = new ArrayList<>();
         List<String> articles = new ArrayList<>();
@@ -133,20 +139,16 @@ public class VariantController {
         int total = 0;
         for (int i = 0; total < 5 + additional && i < articleSet.size(); i++) {
             FullText ft = fullTextRepository.findFullTextFor(articleSet.get(i));
-            String text = ft.getTextEntry();
+            if (ft == null) continue;
+	    String text = ft.getTextEntry();
             if (text == null) continue;
-            if (ft.getIndexedChroma() != null && ft.getIndexedChroma() && ft.getEmbeddingModel() != null && ft.getEmbeddingModel() == modelName) {
-                indexed.add(true);
-            } else {
-                indexed.add(false);
-                ft.setIndexedChroma(true);
-                ft.setEmbeddingModel(modelName);
-                fullTextRepository.save(ft);
-            }
+            indexed.add(ft.indexedWith(modelName));
             total++;
             fullTexts.add(text);
             articles.add(articleSet.get(i));
         }
+
+	if (total == 0) return new ResponseEntity<>("No articles able to be read for this variant.", HttpStatus.OK);
 
         String apiKey = System.getenv("OPENAI_API_KEY");
 
@@ -167,32 +169,8 @@ public class VariantController {
                 .collectionName("pubmed_articles")
                 .build();
 
-        var splitter = DocumentSplitters.recursive(
-                1200,
-                200
-        );
-
-
         for (int i = 0; i < articles.size(); i++) {
-            String pmid = articles.get(i);
-            String fullText = fullTexts.get(i);
-
-            if (indexed.get(i)) continue;
-
-            Document document = Document.from(
-                    fullText,
-                    Metadata.from("pmid", pmid)
-            );
-
-            List<TextSegment> segments = splitter.split(document);
-
-            for (int j = 0; j < segments.size(); j++) {
-                segments.get(j).metadata().put("chunk", String.valueOf(j));
-            }
-
-            List<Embedding> embeddings = embeddingModel.embedAll(segments).content();
-
-            store.addAll(embeddings, segments);
+            if (!indexed.get(i)) indexArticle(articles.get(i), fullTexts.get(i), modelName, embeddingModel, store);
         }
 
         // Embed question once
@@ -242,7 +220,29 @@ public class VariantController {
         return new ResponseEntity<>(chatModel.chat(prompt), HttpStatus.OK);
     }
 
-    @Secured("ROLE_USER")
+    void indexArticle(String pmid, String fullText, String modelName, EmbeddingModel embeddingModel,
+                      EmbeddingStore<TextSegment> store) {
+        var splitter = DocumentSplitters.recursive(1200, 200);
+        Document document = Document.from(
+                fullText,
+                Metadata.from("pmid", pmid)
+        );
+
+        List<TextSegment> segments = splitter.split(document);
+
+        List<String> ids = new ArrayList<>(segments.size());
+        for (int j = 0; j < segments.size(); j++) {
+            ids.add(modelName + ":" + pmid + ":" + j);
+            segments.get(j).metadata().put("chunk", String.valueOf(j));
+        }
+
+        List<Embedding> embeddings = embeddingModel.embedAll(segments).content();
+
+        store.addAll(ids, embeddings, segments);
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(pmid)),
+                new Update().set("indexedChroma", true).set("embeddingModel", modelName), FullText.class);
+    }
+
     @RequestMapping(value = "/variant/textAnalysis", method = RequestMethod.POST)
     public List<TextAnalysis> getTextAnalysis(@RequestBody TextAnalysis input) {
         Variant variant = variantRepository.findByDescriptor(input.getVariant());
@@ -334,7 +334,7 @@ public class VariantController {
         }
     }
 
-    @Secured("ROLE_USER")
+    //@Secured("ROLE_USER")
     @GetMapping(value = "/variants/download/autocuration{key}.xlsx", produces = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})
     public byte[] getVariantSpreadsheet(@PathVariable("key") String key) {
         byte[] data;
@@ -347,17 +347,18 @@ public class VariantController {
         return data;
     }
 
-    @Secured("ROLE_USER")
     @RequestMapping(value = "/getVariantKeys", method = RequestMethod.GET)
     public List<String> getAllKeys() {
-        List<String> result = new ArrayList<>();
-        for (String s : mongoTemplate.getCollection("Variants").distinct("key", String.class)) {
-            result.add(s);
+        Set<String> keys = new TreeSet<>();
+        for (String field : List.of("key", "keys")) {
+            for (String key : mongoTemplate.findDistinct(field, Variant.class, String.class)) {
+                if (key != null) keys.add(key);
+            }
         }
-        return result;
+        return new ArrayList<>(keys);
     }
 
-    @Secured("ROLE_USER")
+    //@Secured("ROLE_USER")
     @GetMapping(value = "/getVariantsByGene/{gene}")
     public List<Variant> getVariantsByGene(@PathVariable("gene") String gene) {
         return variantRepository.findAllByGene(gene.toUpperCase());
@@ -377,39 +378,39 @@ public class VariantController {
             log.error("No User?");
             return new ResponseEntity<>("Forbidden, no user found.", HttpStatus.FORBIDDEN);
         }
-        final Map<User, Map<String, Object>> userCache = ArticleController.getUserCache();
-        final String threadId = "vrunning-"+SolrClientTool.randomId();
-        Thread t = new Thread(() -> {
-            if (key.equals("none")) analyticsService.processVariants(variantRepository.findAllKeyless());
-            else analyticsService.processVariants(variantRepository.findAllByKey(key));
-            Thread t2;
-            Map<String, Object> map = new ConcurrentHashMap<>(userCache.get(user));
-            for (String s : map.keySet()) {
-                if (s.startsWith("vrunning-") && s.equals(threadId)) {
-                    t2 = (Thread)map.get(s);
-                    map.remove(s);
-                    map.put("done-"+s.substring(s.indexOf('-')+1), t2);
-                    synchronized (userCache) {
-                        userCache.put(user, map);
-                    }
+        String id = startVariantJob(user, () -> key.equals("none")
+                ? variantRepository.findAllKeyless() : variantRepository.findAllByKey(key));
+        return ResponseEntity.ok(id);
+    }
+
+    private String startVariantJob(User user, Supplier<List<Variant>> variants) {
+        String id = UUID.randomUUID().toString();
+        String running = "vrunning-" + id;
+        AtomicBoolean cancel = new AtomicBoolean();
+        Map<User, Map<String, Object>> cache = ArticleController.getUserCache();
+        synchronized (cache) {
+            cache.computeIfAbsent(user, ignored -> new ConcurrentHashMap<>()).put(running, cancel);
+        }
+        new Thread(() -> {
+            String outcome = "failed-";
+            try {
+                if (analyticsService.processVariants(variants.get(), cancel::get) == null) {
+                    throw new IllegalStateException("Variant analysis returned no result");
+                }
+                outcome = "done-";
+            } catch (CancellationException e) {
+                outcome = "cancelled-";
+            } catch (RuntimeException e) {
+                log.error("Variant job {} failed", id, e);
+            } finally {
+                synchronized (cache) {
+                    Map<String, Object> jobs = cache.get(user);
+                    jobs.remove(running);
+                    jobs.put(outcome + id, Boolean.TRUE);
                 }
             }
-        });
-        synchronized (userCache) {
-            if (userCache.get(user) == null || userCache.get(user).isEmpty()) {
-                Map<String, Object> jobMap = new ConcurrentHashMap<>();
-                t.setName(threadId);
-                jobMap.put(t.getName(), t);
-                userCache.put(user, jobMap);
-            } else {
-                Map<String, Object> jobMap = userCache.get(user);
-                t.setName(threadId);
-                jobMap.put(t.getName(), t);
-                userCache.put(user, jobMap);
-            }
-        }
-        t.start();
-        return new ResponseEntity<>(t.getName(), HttpStatus.OK);
+        }, running).start();
+        return running;
     }
 
     @Secured("ROLE_USER")
@@ -419,14 +420,10 @@ public class VariantController {
         User user = userRepository.findByEmailAddress(userName);
         final Map<User, Map<String, Object>> userCache = ArticleController.getUserCache();
         synchronized (userCache) {
-            Map<String, Object> userMap = userCache.get(user);
-            if (userMap.containsKey(threadId)) {
-                if (threadId.startsWith("vrunning")) {
-                    analyticsService.setThreadStop(threadId);
-                    Thread t = (Thread)userMap.remove(threadId);
-                    userMap.put("done-" + threadId.substring(threadId.indexOf("-")+1), t);
-                    return new ResponseEntity<>("Success", HttpStatus.OK);
-                }
+            Map<String, Object> jobs = userCache.get(user);
+            if (jobs != null && jobs.get(threadId) instanceof AtomicBoolean) {
+                ((AtomicBoolean) jobs.get(threadId)).set(true);
+                return ResponseEntity.ok("Cancellation requested");
             }
         }
         return new ResponseEntity<>("No match", HttpStatus.OK);
@@ -452,11 +449,14 @@ public class VariantController {
             log.error("Id field is not set on this variant, is this a new variant or an update?");
             return new ResponseEntity<>("No Id field on Variant, does not seem to be an update.", HttpStatus.BAD_REQUEST);
         }
-        variantRepository.save(v);
+        Query query = Query.query(Criteria.where("_id").is(v.getId()));
+        Update update = new Update().set("notes", v.getNotes()).set("excludedPMIds", v.getExcludedPMIds());
+        if (mongoTemplate.updateFirst(query, update, Variant.class).getMatchedCount() == 0) {
+            return new ResponseEntity<>("Variant not found.", HttpStatus.NOT_FOUND);
+        }
         return new ResponseEntity<>("Success!", HttpStatus.OK);
     }
 
-    @Secured("ROLE_USER")
     @RequestMapping(value = "/getAllVariants", method = RequestMethod.GET)
     public List<Variant> getAllVariants() {
         return variantRepository.findAll();
@@ -473,56 +473,28 @@ public class VariantController {
             return new ResponseEntity<>("Forbidden, no user found.", HttpStatus.FORBIDDEN);
         }
         if (attachment.getOriginalFilename() == null || !attachment.getOriginalFilename().toLowerCase().endsWith(".xlsx")) return new ResponseEntity<>("The file attachment is invalid, should end with .xlsx", HttpStatus.BAD_REQUEST);
-        File folder = new File("PMC/scratch");
-        if (!folder.exists()) folder.mkdir();
-        String fileName = "PMC/scratch/" + attachment.getOriginalFilename();
-        log.info("fileName : {}, submitRun : {}, key : {}", fileName, submitRun, key);
-        File file = new File(fileName);
+        Path upload = null;
         String jobName = "";
         try {
-            Files.write(file.toPath(), attachment.getBytes());
-            analyticsService.setKey(key);
-            analyticsService.processSpreadsheet(fileName);
-            if (submitRun) {
-                final Map<User, Map<String, Object>> userCache = ArticleController.getUserCache();
-                final String threadId = "vrunning-" + SolrClientTool.randomId();
-                Thread t = new Thread(() -> {
-                    analyticsService.setThread(threadId);
-                    analyticsService.processVariants(variantRepository.findAllByKey(key));
-                    Thread t2;
-                    Map<String, Object> map = new ConcurrentHashMap<>(userCache.get(user));
-                    for (String s : map.keySet()) {
-                        if (s.equals(threadId)) {
-                            t2 = (Thread)map.get(s);
-                            map.remove(s);
-                            map.put("done-"+s.substring(s.indexOf('-')+1), t2);
-                            synchronized (userCache) {
-                                userCache.put(user, map);
-                            }
-                        }
-                    }
-                });
-                synchronized (userCache) {
-                    if (userCache.get(user) == null || userCache.get(user).isEmpty()) {
-                        Map<String, Object> jobMap = new HashMap<>();
-                        t.setName(threadId);
-                        jobMap.put(t.getName(), t);
-                        userCache.put(user, jobMap);
-                    } else {
-                        Map<String, Object> jobMap = userCache.get(user);
-                        t.setName(threadId);
-                        jobMap.put(t.getName(), t);
-                        userCache.put(user, jobMap);
-                    }
-                }
-                t.start();
-                jobName = t.getName();
+            upload = Files.createTempFile("variant-upload-", ".xlsx");
+            Files.write(upload, attachment.getBytes());
+            List<Variant> imported = analyticsService.importSpreadsheet(upload.toString(), key);
+            if (Boolean.TRUE.equals(submitRun)) {
+                jobName = startVariantJob(user, () -> imported);
             }
         } catch (IOException e) {
-            log.error(e.getMessage());
+            log.error("Could not import variant spreadsheet", e);
+            return new ResponseEntity<>("Could not import the spreadsheet.", HttpStatus.INTERNAL_SERVER_ERROR);
+        } finally {
+            if (upload != null) {
+                try {
+                    Files.deleteIfExists(upload);
+                } catch (IOException e) {
+                    log.warn("Could not delete temporary upload {}", upload, e);
+                }
+            }
         }
-        if (!file.delete()) log.error("Could not delete {}", fileName);
-        if (submitRun != null && submitRun) return new ResponseEntity<>(jobName, HttpStatus.OK);
+        if (Boolean.TRUE.equals(submitRun)) return new ResponseEntity<>(jobName, HttpStatus.OK);
         return new ResponseEntity<>("Success with " + attachment.getOriginalFilename(), HttpStatus.OK);
     }
 

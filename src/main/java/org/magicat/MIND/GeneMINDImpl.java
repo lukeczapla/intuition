@@ -40,6 +40,7 @@ public class GeneMINDImpl implements GeneMIND, Serializable {
     transient private final TextService textService;
 
     private boolean forward = true, reportEnd = false;
+    private List<Boolean> forwardList = new ArrayList<Boolean>();
     private Long position = 0L;
 
     private final List<Target> targetsSorted = new ArrayList<>();  // sorted by symbol
@@ -214,7 +215,7 @@ public class GeneMINDImpl implements GeneMIND, Serializable {
             if (sdl.size() == 0) {
                 if (fuzzy) log.debug("NO RESULT WITH FUZZY SEARCH ALSO");
                 position = -1L;
-            } else if (result != null && result.size() > 0 /*&& result.size() <= 2*/) {
+            } else if (result != null && result.size() > 0) {
                 if (result.size() > 2) log.debug("TOO MANY MATCHES, {}", result.size());
                 if (fuzzy) log.debug("Restored issue with missing sequence!");
                 SequenceItem item = result.get(0);
@@ -231,8 +232,6 @@ public class GeneMINDImpl implements GeneMIND, Serializable {
                     else position = item.getPosition().get(0) + sequence.indexOf(cseq);
                     item.setPosition(List.of(position));
                 }
-            } else if (result != null && result.size() > 2 && fuzzy) {
-                log.debug("FUZZY PROBLEM - TOO MANY SEQUENCES FOUND, {}", result.size());
             }
         } catch (SolrServerException|IOException e) {
             log.error("Error searching genome: {}", e.getMessage());

@@ -306,16 +306,17 @@ public class ArticleController {
             log.error("No User logged in");
             return null;
         }
-        Map<String, Object> jobMap = userCache.get(user);
-        if (jobMap.containsKey(code)) return code;
-        String doneCode = "done-" + code.substring(code.indexOf("-") + 1);
-        if (jobMap.containsKey(doneCode)) {
-            synchronized (userCache) {
-                jobMap.remove(doneCode);
+        synchronized (userCache) {
+            Map<String, Object> jobs = userCache.get(user);
+            if (jobs != null) {
+                if (jobs.containsKey(code)) return code;
+                String suffix = code.substring(code.indexOf('-') + 1);
+                for (String prefix : java.util.List.of("done-", "failed-", "cancelled-")) {
+                    if (jobs.remove(prefix + suffix) != null) return prefix + suffix;
+                }
             }
-            return doneCode;
+            return code.startsWith("vrunning-") ? "unknown" : "done";
         }
-        return "done";
     }
 
     @Secured("ROLE_USER")
@@ -368,7 +369,6 @@ public class ArticleController {
         return threadId;
     }
 
-    @Secured("ROLE_USER")
     @ApiOperation("Get the list of PMIDs and return the Article entities for each")
     @RequestMapping(value = "/fetch", method = RequestMethod.POST)
     public List<Article> getPMIDs(@RequestBody List<String> PMIDs) {

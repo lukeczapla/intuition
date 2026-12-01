@@ -585,11 +585,11 @@ public class Document implements Serializable {
                             section.setImage(imageList.remove(0));
                         } else if (imageList != null && imageList.size() > 1) {
                             int start = 0;
-                            if (possibleDuplicate[0]) start = 1;
+                            if (possibleDuplicate != null && possibleDuplicate[0]) start = 1;
                             float distMin = distance(line.get(0).getTopX(), line.get(0).getTopY(), imageList.get(start).getTopX(), imageList.get(start).getTopY());
                             int index = start;
                             for (int k = 1; k < imageList.size(); k++) {
-                                if (k == start || possibleDuplicate[k]) continue;
+                                if (k == start || (possibleDuplicate != null && possibleDuplicate[k])) continue;
                                 float dist = distance(line.get(0).getTopX(), line.get(0).getTopY(), imageList.get(k).getTopX(), imageList.get(k).getTopY());
                                 if (dist < distMin) {
                                     distMin = dist;
@@ -597,7 +597,7 @@ public class Document implements Serializable {
                                 }
                             }
                             section.setImage(imageList.remove(index));
-                            for (int k = index; k < possibleDuplicate.length-1; k++) {
+                            if (possibleDuplicate != null) for (int k = index; k < possibleDuplicate.length-1; k++) {
                                 if (possibleDuplicate[k+1]) possibleDuplicate[k] = true;
                             }
                         }
@@ -835,7 +835,7 @@ public class Document implements Serializable {
                                 } else {
                                     wasNumbered = true;
                                     // TEST STUFF (3/7) after && on next line. works!
-                                    if (paragraph.length() > 0 && (previous.toLowerCase().startsWith("ref") || !TextRectangle.commonFont(previousLine, line)) || (header != null && isNumbered(TextRectangle.compose(header)))) {
+                                    if (paragraph != null && paragraph.length() > 0 && (previous.toLowerCase().startsWith("ref") || !TextRectangle.commonFont(previousLine, line)) || (header != null && isNumbered(TextRectangle.compose(header)))) {
                                         section.getParagraphs().add(stack.getTopParagraph());
                                         stack.set(section, lineText);
                                     } else {

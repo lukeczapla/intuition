@@ -4,6 +4,7 @@ import io.swagger.annotations.Api;
 import org.magicat.model.ProjectList;
 import org.magicat.model.Variant;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +17,7 @@ import java.util.Set;
 public interface AnalyticsService {
 
     byte[] processSpreadsheet(String filename);
+    List<Variant> importSpreadsheet(String filename, String key) throws IOException;
     byte[] processVariants(List<Variant> variants);
 
     void assignTiers(Variant v, Map<String, Integer> pageCounts, List<String> geneSynonyms);
@@ -27,10 +29,5 @@ public interface AnalyticsService {
 
     Set<String> missingFullTextArticles(String filename);
 
-    String getKey();
-    void setKey(String key);
-
-    void setThread(String id);
-    void setThreadStop(String id);
-
+    byte[] processVariants(List<Variant> variants, java.util.function.BooleanSupplier cancelled);
 }

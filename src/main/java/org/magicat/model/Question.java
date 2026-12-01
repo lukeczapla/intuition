@@ -13,4 +13,10 @@ public class Question {
 
     @JsonView(Views.Question.class)
     private String question;
+
+    @JsonView(Views.Question.class)
+    private String descriptor;
+
+    @JsonView(Views.Question.class)
+    private Integer additional;
 }

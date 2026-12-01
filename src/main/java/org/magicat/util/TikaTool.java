@@ -7,7 +7,7 @@ import org.apache.tika.parser.AutoDetectParser;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.microsoft.OfficeParserConfig;
 import org.apache.tika.parser.ocr.TesseractOCRConfig;
-import org.apache.tika.parser.pdf.PDFParser;
+//import org.apache.tika.parser.pdf.PDFParser;
 import org.apache.tika.parser.pdf.PDFParserConfig;
 import org.apache.tika.sax.BodyContentHandler;
 import org.apache.tika.sax.ToXMLContentHandler;
@@ -105,7 +105,7 @@ public class TikaTool {
     public static String parseDocument(String fileName) {
         BodyContentHandler handler = new BodyContentHandler(-1);
         AutoDetectParser parser = new AutoDetectParser();
-        PDFParser parse;
+        //PDFParser parse;
         Metadata metadata = new Metadata();
         try (InputStream stream = new FileInputStream(fileName)) {
             parser.parse(stream, handler, metadata);

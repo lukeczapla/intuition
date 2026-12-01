@@ -183,6 +183,7 @@ const Intuition = (props) => {
       state.variant = selectedVariant;
       state.textAnalysis = null;
       state.geneName = selectedVariant.gene;
+      state.isAuthenticated = isAuthenticated;
       if (selectedVariant.cancerTypes != null) state.cancerName = selectedVariant.cancerTypes;
       if (selectedVariant.drugs !== null) state.drugs = selectedVariant.drugs.split(", ");
       if (selectedVariant.consensusPMIds !== null) {
@@ -939,6 +940,17 @@ const Intuition = (props) => {
     <Tabs defaultActiveKey="home" activeKey={key} onSelect={(k) => setKey(k)} id="menutabs">
       <Tab eventKey="home" title="Home">
         <Card>
+          <Card.Body>
+            <Card.Title>Analysis of Alterations and Suggested Articles, Q&A (LLM)</Card.Title>
+            <Card.Text>
+              Go to the "Analyze" page tab to pick a key for specific runs ("All Variants_Apr22" for main list), or just select any alteration to bring up the relevant data (when it exists) or to start
+              up a new alteration search.  Login is required to add new variants (gene + alteration, optionally cancer type + drug name).  Questions can be posed for the top 5-15 articles
+              using the context of the full-text results.
+            </Card.Text>
+            <Button variant="primary" onClick={() => setKey("analyze")}>Go to Analyze</Button>
+          </Card.Body>
+        </Card>
+        <Card>
           <Card.Header>Description, Shortcuts, Instructions                                                                                                                                                                                                          </Card.Header>
           <Card.Body>
           <Card.Title>Article Search Tools</Card.Title>
@@ -947,17 +959,6 @@ const Intuition = (props) => {
             Hit the button "Download All Possible Results" and it will try to pull the PDF files.  In general, about 64% of articles can be obtained this way.
           </Card.Text>
           <Button variant="primary" onClick={() => setKey("curate")}>Go to Search</Button>
-          </Card.Body>
-        </Card>
-        <Card>
-          <Card.Body>
-            <Card.Title>Analysis of Alterations and Suggested Articles</Card.Title>
-            <Card.Text>
-              First logging in, go to the "Analyze" page tab to pick a key for specific runs, or just select any alteration to bring up the relevant data (when it exists) or to start
-              up a new alteration search.  Often, collecting the PDF articles first will greatly assist in finding specific locations in the text where the terms appear and you can
-              look at three representations of text or directly open the highlighted PDF file.
-            </Card.Text>
-            <Button variant="primary" onClick={() => setKey("analyze")}>Go to Analyze</Button>
           </Card.Body>
         </Card>
         <div aria-live="polite" aria-atomic="true" style={{position: 'relative', minHeight: '100px'}}>
@@ -1124,11 +1125,10 @@ const Intuition = (props) => {
       <Tab eventKey="item" title="Items" disabled={!hasItem} tabClassName={hasItem ? '': 'd-none'}>
       {itemType === 'target' ? <TargetGene auth={isAuthenticated} item={item} page="item" push={sendVariant}/>
        : itemType === 'article' ? <Article auth={isAuthenticated} item={item} variant={itemVariant} searchTerms={searchTerms} createLink={linkify} />: null}
-      </Tab>
-      {isAuthenticated ?
+      </Tab> 
       <Tab eventKey="analyze" title="Analyze">
-        <Analyzer push={addAnalyzerState} flash={flashAnalyzer} state={analyzerState} readArticle={redirectCompleteArticle} loadGene={redirectGene}></Analyzer>
-      </Tab> : null}
+        <Analyzer auth={isAuthenticated} push={addAnalyzerState} flash={flashAnalyzer} state={analyzerState} readArticle={redirectCompleteArticle} loadGene={redirectGene}></Analyzer>
+      </Tab>
       {isAuthenticated ?
         <Tab eventKey="resources" title="Resources">
           <Resources push={sendTimer}></Resources>

@@ -1,6 +1,4 @@
 package org.magicat.pdf;
-import java.io.*;
-import java.util.*;
 
 import lombok.*;
 import org.apache.pdfbox.cos.COSName;
@@ -25,6 +23,9 @@ import org.magicat.service.FullTextService;
 import org.magicat.util.SpellChecking;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.io.*;
+import java.util.*;
 
 @ToString
 public class PDFHighlighter extends PDFTextStripper {
@@ -102,7 +103,7 @@ public class PDFHighlighter extends PDFTextStripper {
         try {
             //Loading an existing document
             File file = new File(fileName);
-            PDDocument document = PDDocument.load(file);//Loader.loadPDF(file);
+            PDDocument document = PDDocument.load(file);
             setTerms(terms);
 
             //extended PDFTextStripper class
@@ -169,7 +170,7 @@ public class PDFHighlighter extends PDFTextStripper {
                     }
 
                     //Add an annotation for each scanned word
-                    PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);// new PDAnnotationHighlight();//new PDAnnotationTextMarkup(PDAnnotationTextMarkup.  .SUB_TYPE_HIGHLIGHT);
+                    PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
                     txtMark.setColor(c);
                     txtMark.setConstantOpacity((float) 1.0); // 100% opaque
                     PDRectangle position = new PDRectangle();
@@ -208,7 +209,7 @@ public class PDFHighlighter extends PDFTextStripper {
     public byte[] highlight(byte[] input, List<String> terms) {
         try {
             //Loading an existing document
-            PDDocument document = PDDocument.load(input);//Loader.loadPDF(input);
+            PDDocument document = PDDocument.load(input);
             setTerms(terms);
 
             //extended PDFTextStripper class
@@ -275,7 +276,7 @@ public class PDFHighlighter extends PDFTextStripper {
                         }
 
                         //Add an annotation for each scanned word
-                        PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);//new PDAnnotationHighlight();//new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
+                        PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
                         txtMark.setColor(c);
                         txtMark.setConstantOpacity((float) 1.0);
                         PDRectangle position = new PDRectangle();
@@ -533,7 +534,7 @@ public class PDFHighlighter extends PDFTextStripper {
             }
             log.info("Loaded PDF for PMID {}", article.getPmId());
             try {
-                PDDocument PDFdocument = PDDocument.load(pdf);//Loader.loadPDF(pdf);
+                PDDocument PDFdocument = PDDocument.load(pdf);
                 PDFTextStripper stripper = this;
                 //The method writeText will invoke an overridden version of writeString
                 Writer dummy = new OutputStreamWriter(new ByteArrayOutputStream());
@@ -594,7 +595,7 @@ public class PDFHighlighter extends PDFTextStripper {
                         return null;
                     }
                     log.info("Loaded PDF for PMID {}", PMID);
-                    PDDocument document = PDDocument.load(pdf);//Loader.loadPDF(pdf);
+                    PDDocument document = PDDocument.load(pdf);
                     PDFTextStripper stripper = this;
                     //The method writeText will invoke an overridden version of writeString
                     Writer dummy = new OutputStreamWriter(new ByteArrayOutputStream());
@@ -602,7 +603,7 @@ public class PDFHighlighter extends PDFTextStripper {
                 } else {
                     log.error("No fullTextService, using default PDF");
                     File file = new File("PNAS.pdf");
-                    PDDocument document = PDDocument.load(file);//Loader.loadPDF(file);
+                    PDDocument document = PDDocument.load(file);
                     PDFTextStripper stripper = this;
                     //The method writeText will invoke an overridden version of writeString
                     Writer dummy = new OutputStreamWriter(new ByteArrayOutputStream());

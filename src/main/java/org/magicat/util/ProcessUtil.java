@@ -36,6 +36,7 @@ public class ProcessUtil {
             }
         }
         catch (IOException e) {
+            log.error(e.getMessage());
             e.printStackTrace();
         }
         return pmc;
@@ -51,6 +52,8 @@ public class ProcessUtil {
 
         while (output.hasNextLine()) sb.append(output.nextLine()).append("\n");
         while (error.hasNextLine()) sb.append(error.nextLine()).append("\n");
+        output.close();
+        error.close();
         return sb.toString();
     }
 

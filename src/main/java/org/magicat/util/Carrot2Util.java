@@ -220,7 +220,7 @@ public class Carrot2Util {
 
         Stream<Document> documentStream = articles.stream().filter(item -> item.getTitle() != null).map(item ->
                 (itemVisitor) -> {
-                    itemVisitor.accept("URL", "https://aimlcoe.mskcc.org/knowledge/getPDF/" + item.getPmId() + ".pdf");
+                    itemVisitor.accept("URL", "https://curationsystem.org/intuition/getPDF/" + item.getPmId() + ".pdf");
                     itemVisitor.accept("title", item.getTitle());
                     itemVisitor.accept("snippet", item.getPubAbstract() + (item.getFulltext() != null ? "\n\n"+item.getFulltext():""));//Article.toText(item));
 

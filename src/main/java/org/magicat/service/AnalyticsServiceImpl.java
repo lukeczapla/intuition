@@ -5,6 +5,7 @@ import lombok.Getter;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.solr.client.solrj.SolrServerException;
+import org.apache.solr.common.SolrException;
 import org.apache.solr.client.solrj.beans.DocumentObjectBinder;
 import org.joda.time.DateTime;
 import org.magicat.model.*;
@@ -15,6 +16,14 @@ import org.magicat.util.SolrClientTool;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.index.Index;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 
 import java.io.*;
@@ -38,114 +47,129 @@ public class AnalyticsServiceImpl implements AnalyticsService {
     private final FullTextRepository fullTextRepository;
     private final ProjectListRepository projectListRepository;
     private final TargetRepository targetRepository;
-    private final VariantRepository variantRepository;
     private final SolrService solrService;
     private final FullTextService fullTextService;
     private final TextService textService;
     private final VariantService variantService;
 
-    private String key;
-    private String thread = "";
-    private String stop = "";
+    private final MongoTemplate mongoTemplate;
+
 
 
     @Autowired
     public AnalyticsServiceImpl(ArticleRepository articleRepository, FullTextRepository fullTextRepository, TargetRepository targetRepository,
-                                VariantRepository variantRepository, SolrService solrService, FullTextService fullTextService, TextService textService,
-                                ProjectListRepository projectListRepository, VariantService variantService) {
+                                SolrService solrService, FullTextService fullTextService, TextService textService,
+                                ProjectListRepository projectListRepository, VariantService variantService, MongoTemplate mongoTemplate) {
         this.articleRepository = articleRepository;
         this.fullTextRepository = fullTextRepository;
         this.targetRepository = targetRepository;
-        this.variantRepository = variantRepository;
         this.solrService = solrService;
         this.fullTextService = fullTextService;
         this.textService = textService;
         this.projectListRepository = projectListRepository;
         this.variantService = variantService;
+        this.mongoTemplate = mongoTemplate;
     }
 
+    @Override
     public byte[] processSpreadsheet(String filename) {
-        Workbook wb;
-        Sheet firstSheet;
-        try (FileInputStream inputStream = new FileInputStream(filename);) {
-            wb = new XSSFWorkbook(inputStream);
-            firstSheet = wb.getSheetAt(0);
+        try {
+            return processVariants(importSpreadsheet(filename, null));
         } catch (IOException e) {
-            e.printStackTrace();
+            log.error("Could not read spreadsheet {}", filename, e);
             return null;
         }
-        Map<String, List<ArticleQuery.WordPair>> q = ArticleQuery.tsvReaderSimple(new File("allAnnotatedVariants.txt"));
-        Row row = firstSheet.getRow(0);
-        Cell cell = row.getCell(5);
-        if (cell == null) cell = row.createCell(5);
-        cell.setCellValue("PMIDs from OncoKB Curation");
-        cell = row.createCell(6);
-        cell.setCellValue("Automated PMIDs (limit 200 PMIDs listed)");
-        cell = row.createCell(7);
-        cell.setCellValue("Matching PMIDs");
+    }
 
-        log.info("Reading rows");
-        List<Variant> variantList = new ArrayList<>();
-        for (int i = 1; i <= firstSheet.getLastRowNum(); i++) {
-            String gene = "", mutation = "", cancerType = "", drug = "";
-            Set<String> articleSet = new HashSet<>();
-            row = firstSheet.getRow(i);
-            cell = row.getCell(0);
-            if (cell != null) gene = cell.getStringCellValue().trim();
-            cell = row.getCell(1);
-            if (cell != null) mutation = cell.getStringCellValue().trim();
-            //if (mutation.endsWith("fusion")) mutation = mutation.substring(0, mutation.toLowerCase().indexOf("fusion")-1).trim();
-
-            cell = row.getCell(2);
-            if (cell != null) cancerType = cell.getStringCellValue().trim();
-            if (cancerType.endsWith(", NOS")) cancerType = cancerType.substring(0, cancerType.indexOf(", NOS"));
-            cell = row.getCell(3);
-            if (cell != null) drug = cell.getStringCellValue().toLowerCase().trim();
-            cell = row.getCell(5);
-            String pmidString = null;
-            if (cell != null && cell.getCellType() == CellType.NUMERIC) {
-                pmidString = ((int)cell.getNumericCellValue()) + "";
-                articleSet.add((int) (cell.getNumericCellValue()) + "");
+    @Override
+    public List<Variant> importSpreadsheet(String filename, String key) throws IOException {
+        try (InputStream input = new FileInputStream(filename); Workbook workbook = new XSSFWorkbook(input)) {
+            // The application uses a custom MongoTemplate for this database.
+            mongoTemplate.indexOps(Variant.class).ensureIndex(new Index().on("descriptor", Sort.Direction.ASC).unique());
+            Sheet sheet = workbook.getSheetAt(0);
+            DataFormatter formatter = new DataFormatter(Locale.ROOT);
+            Map<String, Variant> variants = new LinkedHashMap<>();
+            for (int i = 1; i <= sheet.getLastRowNum(); i++) {
+                Row row = sheet.getRow(i);
+                if (row == null) continue;
+                String gene = formatter.formatCellValue(row.getCell(0)).trim();
+                String mutation = formatter.formatCellValue(row.getCell(1)).trim();
+                if (gene.isEmpty() && mutation.isEmpty()) continue;
+                String cancerType = formatter.formatCellValue(row.getCell(2)).trim();
+                if (cancerType.endsWith(", NOS")) {
+                    cancerType = cancerType.substring(0, cancerType.length() - ", NOS".length());
+                }
+                if (cancerType.equals("All Solid Tumors")) cancerType = "";
+                String drug = formatter.formatCellValue(row.getCell(3)).trim().toLowerCase(Locale.ROOT);
+                Cell pmidCell = row.getCell(5);
+                String pmids = pmidCell != null && pmidCell.getCellType() == CellType.NUMERIC
+                        ? Long.toString((long) pmidCell.getNumericCellValue())
+                        : formatter.formatCellValue(pmidCell);
+                String descriptor = String.join(":", gene, mutation, cancerType, drug);
+                Variant variant = getOrCreateVariant(descriptor, gene, mutation, cancerType, drug);
+                variants.put(descriptor, mergeImportData(variant, key, pmids));
             }
-            else if (cell != null && cell.getCellType() == CellType.STRING) {
-                pmidString = cell.getStringCellValue();
-                String[] pmidsmanual = cell.getStringCellValue().trim().split(", ");
-                articleSet.addAll(Arrays.asList(pmidsmanual));
-            }
-            if (cancerType.equals("All Solid Tumors")) cancerType = "";
-            log.info("Gene: " + gene + " Mutation: " + mutation + " CancerType: " + cancerType + " drug(s):" + drug + " ");
-            Variant v = variantRepository.findByDescriptor(gene+":"+mutation+":"+cancerType+":"+drug);
-            if (v == null) {
-                v = new Variant();
-                v.setGene(gene);
-                v.setMutation(mutation);
-                if (drug.length() > 0) v.setDrugs(drug);
-                if (cancerType.length() > 0) v.setCancerTypes(cancerType);
-                v.setDescriptor(gene+":"+mutation+":"+cancerType+":"+drug);
-            }
-            if (pmidString != null) v.setCuratedPMIds(pmidString);
-            if (getKey() != null) v.setKey(getKey());
-            variantRepository.save(v);
-            variantList.add(v);
+            return new ArrayList<>(variants.values());
         }
-        return processVariants(variantList);
+    }
+
+    private Variant getOrCreateVariant(String descriptor, String gene, String mutation, String cancerType, String drug) {
+        Query query = Query.query(Criteria.where("descriptor").is(descriptor));
+        Update insert = new Update().setOnInsert("gene", gene).setOnInsert("mutation", mutation);
+        if (!cancerType.isEmpty()) insert.setOnInsert("cancerTypes", cancerType);
+        if (!drug.isEmpty()) insert.setOnInsert("drugs", drug);
+        try {
+            return mongoTemplate.findAndModify(query, insert, FindAndModifyOptions.options().upsert(true).returnNew(true), Variant.class);
+        } catch (DuplicateKeyException e) {
+            Variant existing = mongoTemplate.findOne(query, Variant.class);
+            if (existing == null) throw e;
+            return existing;
+        }
+    }
+
+    private Variant mergeImportData(Variant variant, String key, String pmids) {
+        while (true) {
+            String previous = variant.getCuratedPMIds();
+            String merged = mergeCuratedPMIds(previous, pmids);
+            Query query = Query.query(Criteria.where("_id").is(variant.getId()));
+            Update update = new Update();
+            if (key != null && !key.isBlank()) update.addToSet("keys", key);
+            if (!Objects.equals(previous, merged)) {
+                query.addCriteria(Criteria.where("curatedPMIds").is(previous));
+                update.set("curatedPMIds", merged);
+            }
+            if (update.getUpdateObject().isEmpty()) return variant;
+            Variant updated = mongoTemplate.findAndModify(query, update, FindAndModifyOptions.options().returnNew(true), Variant.class);
+            if (updated != null) return updated;
+            variant = mongoTemplate.findById(variant.getId(), Variant.class);
+            if (variant == null) throw new IllegalStateException("Variant was deleted during spreadsheet import");
+        }
+    }
+
+    static String mergeCuratedPMIds(String previous, String incoming) {
+        if (incoming.isBlank()) return previous;
+        Set<String> pmids = new LinkedHashSet<>();
+        if (previous != null) Collections.addAll(pmids, previous.split("[,;\\s]+"));
+        Collections.addAll(pmids, incoming.split("[,;\\s]+"));
+        pmids.remove("");
+        return pmids.isEmpty() ? previous : String.join(", ", pmids);
     }
 
     @Override
     public byte[] processVariants(List<Variant> variants) {
-        final boolean threaded = !thread.equals("");
-        final String threadId = threaded ? thread : "";
-        if (threaded) {
-            thread = "";
-        }
+        return processVariants(variants, () -> false);
+    }
 
-        Workbook wb;
-        try {
-            wb = WorkbookFactory.create(true);
+    @Override
+    public byte[] processVariants(List<Variant> variants, java.util.function.BooleanSupplier cancelled) {
+        try (Workbook wb = WorkbookFactory.create(true)) {
+            return analyzeVariants(wb, variants, cancelled);
         } catch (IOException e) {
-            e.printStackTrace();
-            return null;
+            throw new UncheckedIOException("Could not generate variant workbook", e);
         }
+    }
+
+    private byte[] analyzeVariants(Workbook wb, List<Variant> variants, java.util.function.BooleanSupplier cancelled) throws IOException {
         Sheet firstSheet = wb.createSheet("Gene and Alteration data");
         Row row = firstSheet.createRow(0);
         Cell cell = row.createCell(0);
@@ -185,332 +209,327 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         cell.setCellValue("Tier 2 Score Codes");
 
 
-        int[] count = {1};
-        //final Semaphore concurrentDFSExecutions = new Semaphore(16);
         List<ProjectList> pl = projectListRepository.findIdExpression("keywordListM");
-        for (Variant v : variants) {
-            // this line below if for resuming when the data is just being re-curated again and something disconnects or crashes
-            if (v.getLastUpdate() != null && v.getLastUpdate().isAfter(DateTime.now().minusHours(12))) continue;  //.minusDays(0))) continue;
-            String gene = v.getGene();
-            String mutation = null;
-            if (v.getMutation() != null) {
-                if (v.getMutation().toUpperCase().endsWith("FUSION")) mutation = v.getMutation().substring(0, v.getMutation().toUpperCase().indexOf(" FUSION"));
-                else mutation = v.getMutation();
-            }
-            if (mutation != null && (mutation.equals("") || mutation.equals("Oncogenic Mutations"))) {
-                log.info("Blank mutation or 'Oncogenic Mutations', continuing");
-                continue;
-            }
-            //Optional<Target> ot = targetRepository.findBySymbol(gene);
-            //List<String> geneSynonyms = ot.map(target -> Arrays.asList(escape(target.getSynonyms()).split(";"))).orElse(null);
-            List<Target> targetList = targetRepository.findAllBySymbol(gene);  // treat multiple hits
-            List<String> geneSynonyms = null;
-            if (targetList != null && targetList.size() > 0) {
-                for (Target t : targetList) {
-                    if (t.getSynonyms() != null) {
-                        if (geneSynonyms == null) geneSynonyms = new ArrayList<>(List.of(t.getSynonyms().split(";")));
-                        else geneSynonyms.addAll(Arrays.asList(t.getSynonyms().split(";")));
-                    }
+        List<Variant> pending = variants;
+        List<String> failed = new ArrayList<>();
+        for (int attempt = 1; attempt <= 2 && !pending.isEmpty(); attempt++) {
+            List<Variant> retry = new ArrayList<>();
+            for (Variant variant : pending) {
+                if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+                int previousRow = firstSheet.getLastRowNum();
+                try {
+                    // Retry with the persisted state, since scoring mutates the in-memory variant.
+                    Variant current = attempt == 1 ? variant : mongoTemplate.findById(variant.getId(), Variant.class);
+                    if (current == null) throw new IllegalStateException("Variant no longer exists: " + variant.getDescriptor());
+                    analyzeVariant(firstSheet, current, pl);
+                } catch (SolrException e) {
+                    if (firstSheet.getLastRowNum() > previousRow) firstSheet.removeRow(firstSheet.getRow(previousRow + 1));
+                    log.warn("Solr failed on attempt {} for variant {}", attempt, variant.getDescriptor(), e);
+                    if (attempt == 1) retry.add(variant);
+                    else failed.add(variant.getDescriptor());
                 }
             }
-            List<String> mutationSynonyms = (mutation != null && !AminoAcids.mutationSynonym(mutation).equalsIgnoreCase(mutation) ? new ArrayList<>() : null);
-            if (mutationSynonyms != null) mutationSynonyms.add(AminoAcids.mutationSynonym(mutation));
-            List<String> drugs = null;
-            List<String> cancerTypes = null;
-            List<String> hotspotSynonyms = mutation != null ? AminoAcids.hotspotSubstitution(mutation) : null;
-            if (hotspotSynonyms != null && mutationSynonyms != null) {
-                hotspotSynonyms.addAll(mutationSynonyms);
-                mutationSynonyms = hotspotSynonyms;
-            }
-            if (v.getDrugs() != null && v.getDrugs().length() > 0) {
-                drugs = Arrays.asList(v.getDrugs().split(", "));
-            }
-            boolean containsWildcard = false;
-            if (v.getCancerTypes() != null && v.getCancerTypes().length() > 0) cancerTypes = Collections.singletonList(v.getCancerTypes());
-            if (mutation != null && mutation.contains("*")) solrService.getSolrClientTool().setDefaultField("text_ws");
-            else solrService.getSolrClientTool().setDefaultField("text");
-            if (mutation.contains("?")) {
-                containsWildcard = true;
-                mutation = mutation.replace("?", "*");
-                if (mutationSynonyms.size() > 0) {
-                    mutationSynonyms.set(0, mutationSynonyms.get(0).replace("?", "*"));
-                }
-            }
-            SolrService.SearchResult result = solrService.searchSolr(500, Collections.singletonList(gene), Collections.singletonList(geneSynonyms), mutation != null ? Collections.singletonList(mutation) : null,
-                    Collections.singletonList(mutationSynonyms), drugs, null, cancerTypes, null, null, null, null);
-            List<String> pmIdsRaw = result.getPmIds();
-            log.info("Pass 1 with 500 limit{}", pmIdsRaw);  // display before merging
-            final Map<String, String> supportingText = new HashMap<>();
-            List<String> pmIdsWithDuplicates = pmIdsRaw.stream().map(s -> {
-                if (s.contains("S")) {
-                    if (supportingText.containsKey(s.substring(0, s.indexOf("S"))))
-                        supportingText.put(s.substring(0, s.indexOf("S")), supportingText.get(s.substring(0, s.indexOf("S"))) + "," + s);
-                    else supportingText.put(s.substring(0, s.indexOf("S")), s);
-
-                    return s.substring(0, s.indexOf("S"));
-                }
-                return s;
-            }).collect(Collectors.toList());
-            List<String> pmIds = new ArrayList<>(new LinkedHashSet<>(pmIdsWithDuplicates));
-            List<Article> articlesNoFull = articleRepository.findAllByPmIdInNoFullText(pmIds);
-            boolean rescore = false;
-            for (Article a: articlesNoFull) {
-                log.info("Trying to get article {}", a.getPmId());
-                if ((a.getHasFullText() == null || (!a.getHasFullText() /*&& a.getLastChecked() != null && a.getLastChecked().isBefore(DateTime.now().minusDays(0))*/)) && fullTextService.addArticle(a)) rescore = true;
-                else {
-                    a.setHasFullText(false);
-                    a.setLastChecked(DateTime.now());
-                    articleRepository.save(a);
-                }
-            }
-            //Map<String, String> pmIdText = new HashMap<>();
-            if (/*rescore*/true) {
-                result = solrService.searchSolr(300, Collections.singletonList(gene), Collections.singletonList(geneSynonyms), mutation != null ? Collections.singletonList(mutation) : null,
-                        Collections.singletonList(mutationSynonyms), drugs, null, cancerTypes, null, null, null, null);
-              /*  for (SolrDocument doc : docs) {
-                    Collection<String> fieldNames = doc.getFieldNames();
-                    String id = "";
-                    if (fieldNames.contains("pmid_supporting")) {
-                        List<String> pmid_supporting = (List<String>)doc.get("pmid_supporting");
-                        List<String> text = (List<String>)doc.get("text");
-                        if (text == null) {
-                            log.error("No Text??? {}", pmid_supporting.get(0));
-
-                        }
-                        pmIdText.put(pmid_supporting.get(0), text.get(0));
-                    }
-                    else if (fieldNames.contains("pmid")) {
-                        List<Long> pmidField = (List<Long>)doc.get("pmid");
-                        List<String> text = (List<String>)doc.get("text");
-                        if (text == null) {
-                            log.error("No Text??? {}", pmidField.get(0));
-                            pmIdText.put()
-                        } else pmIdText.put(pmidField.get(0)+"", text.get(0));
-                    }
-                    else {
-                        log.error("Totally missing PMID field!!");
-                    }
-                } */
-                pmIdsRaw = result.getPmIds();
-                supportingText.clear();
-                pmIdsWithDuplicates = pmIdsRaw.stream().map(s -> {
-                    if (s.contains("S")) {
-                        if (supportingText.containsKey(s.substring(0, s.indexOf("S"))))
-                            supportingText.put(s.substring(0, s.indexOf("S")), supportingText.get(s.substring(0, s.indexOf("S"))) + "," + s);
-                        else supportingText.put(s.substring(0, s.indexOf("S")), s);
-
-                        return s.substring(0, s.indexOf("S"));                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-                    }
-                    return s;
-                }).collect(Collectors.toList());
-                pmIds = new ArrayList<>(new LinkedHashSet<>(pmIdsWithDuplicates));
-            }
-            Row row1 = firstSheet.createRow(count[0]);
-            Cell cell1 = row1.createCell(0);
-            cell1.setCellValue(gene);
-            cell1 = row1.createCell(1);
-            cell1.setCellValue(mutation);
-            if (v.getCancerTypes() != null && v.getCancerTypes().length() > 0) {
-                cell1 = row1.createCell(2);
-                cell1.setCellValue(v.getCancerTypes());
-            }
-            if (v.getDrugs() != null && v.getDrugs().length() > 0) {
-                cell1 = row1.createCell(3);
-                cell1.setCellValue(v.getDrugs());
-            }
-            if (v.getCuratedPMIds() != null && v.getCuratedPMIds().length() > 0) {
-                cell1 = row1.createCell(5);
-                cell1.setCellValue(v.getCuratedPMIds());
-            }
-            cell1 = row1.createCell(6);   // DISCOVERED PMIDs!!
-            cell1.setCellValue("");
-            for (String p : pmIds) {
-                if (cell1.getStringCellValue().equals("")) cell1.setCellValue(p);
-                else cell1.setCellValue(cell1.getStringCellValue()+", " + p);
-            }
-            Cell cell2 = row1.createCell(7);   // DOCUMENTS AND SUPPORTING URLs (links)
-            cell2.setCellValue("");
-            Cell cell3 = row1.createCell(8);   // PAGES OF EACH DOCUMENT AND COUNTS!
-            cell3.setCellValue("");
-            if (containsWildcard && mutation.contains("*")) {
-                mutation.replace("*", "");
-                if (mutationSynonyms.size() > 0) mutationSynonyms.set(0, mutationSynonyms.get(0).replace("*", ""));
-            }
-            String mutation_term = mutation;  // effectively final mutation variable
-            Map<String, Integer> pmIdPageCounts = new HashMap<>(); // pageCount for each PMID
-            for (String s: pmIds) {
-                if (supportingText.containsKey(s)) {
-                    List<String> supporting = new ArrayList<>();
-                    if (supportingText.get(s).contains(",")) {
-                        String[] docs = supportingText.get(s).split(",");
-                        supporting.addAll(Arrays.asList(docs));
-                    } else supporting.add(supportingText.get(s));
-                    for (String supplement: supporting) {
-                        if (cell2.getStringCellValue().equals("")) {
-                            cell2.setCellValue("https://aimlcoe.mskcc.org/knowledge/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
-                            v.setArticleURLs("https://aimlcoe.mskcc.org/knowledge/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
-                        }
-                        else {
-                            cell2.setCellValue(cell2.getStringCellValue() + " " + "https://aimlcoe.mskcc.org/knowledge/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
-                            v.setArticleURLs(v.getArticleURLs() + " " + "https://aimlcoe.mskcc.org/knowledge/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
-                        }
-                        textService.setupPageNumbers(supplement, mutation == null ? gene : mutation);
-                        //Map<String, Map<Integer, Integer>> termMap = PDFEditorUtil.countPagesPerTerm(fullTextService.getSupportingPDF(supplement), Collections.singletonList(mutation));
-                        Map<Integer, Integer> pageCounts = textService.getPageCounts();//termMap.get(mutation);
-                        if (mutation != null && mutationSynonyms != null && mutationSynonyms.size() == 1) {
-                            Map<Integer, Integer> pageCounts2 = null;
-                            textService.setupPageNumbers(supplement, mutationSynonyms.get(0));
-                            pageCounts2 = textService.getPageCounts();
-                            pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
-                        } else if (mutationSynonyms != null && mutationSynonyms.size() > 1) {  // new 3/9/22
-                            Map<Integer, Integer> pageCounts2 = null;
-                            for (String mutationSyn : mutationSynonyms) {
-                                textService.setupPageNumbers(supplement, mutationSyn);
-                                pageCounts2 = textService.getPageCounts();
-                                pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
-                            }
-                        }
-                        //pageCounts.values().removeAll(Collections.singletonList(0));
-                        final StringBuilder sb = new StringBuilder();
-                        pageCounts.keySet().forEach(key -> {
-                            if (pageCounts.get(key) > 0) {
-                                if (sb.length() == 0)
-                                    sb.append("Mutation:" + mutation_term + " -> " + supplement + " Page " + (key+1) + ":" + pageCounts.get(key) + " mentions");
-                                else
-                                    sb.append(", " + supplement + " Page " + (key+1) + ":" + pageCounts.get(key) + " mentions");
-                            }
-                        });
-                        if (cell3.getStringCellValue().equals("")) {
-                            cell3.setCellValue(sb.length() > 32750 ? sb.substring(0,32750) : sb.toString());
-                            v.setArticlePages(sb.toString());
-                        }
-                        else {
-                            int len = cell3.getStringCellValue().length();
-                            int remaining = 32750 - len;
-                            if (remaining > sb.length()) cell3.setCellValue(cell3.getStringCellValue() + " " + sb);
-                            else if (remaining > 20) cell3.setCellValue(cell3.getStringCellValue() + " " + sb.substring(0, remaining));
-                            v.setArticlePages(v.getArticlePages()+" "+sb);
-                        }
-                    }
-                }
-                if (fullTextRepository.existsById(s)) {
-                    //Map<String, Map<Integer, Integer>> termMap = PDFEditorUtil.countPagesPerTerm(fullTextService.getMainPDF(s), Collections.singletonList(mutation));
-                    textService.setupPageNumbers(s, mutation == null ? gene: mutation);
-                    final Map<Integer, Integer> pageCounts = textService.getPageCounts();//termMap.get(mutation);
-                    if (mutation != null && mutationSynonyms != null && mutationSynonyms.size() == 1) {
-                        Map<Integer, Integer> pageCounts2 = null;
-                        textService.setupPageNumbers(s, mutationSynonyms.get(0));
-                        pageCounts2 = textService.getPageCounts();
-                        pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
-                    } else if (mutationSynonyms != null && mutationSynonyms.size() > 1) {
-                        Map<Integer, Integer> pageCounts2 = null;
-                        for (String mutationSyn: mutationSynonyms) {
-                            textService.setupPageNumbers(s, mutationSyn);
-                            pageCounts2 = textService.getPageCounts();
-                            pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
-                        }
-                    }
-                    int total = pageCounts.values().parallelStream().reduce(0, Integer::sum);
-                    pmIdPageCounts.put(s, total);
-                   // if (textService.validateText(pmIdText.get(s), gene, mutation, total)) {
-                        //pageCounts.values().removeAll(Collections.singletonList(0));
-                    if (pageCounts.keySet().size() > 0) {
-                        if (cell2.getStringCellValue().equals(""))
-                            cell2.setCellValue("https://aimlcoe.mskcc.org/knowledge/getPDF/" + s + ".pdf?terms=" + URLEncoder.encode(mutation == null? gene: mutation, Charset.defaultCharset()));
-                        else
-                            cell2.setCellValue(cell2.getStringCellValue() + " " + "https://aimlcoe.mskcc.org/knowledge/getPDF/" + s + ".pdf?terms=" + URLEncoder.encode(mutation == null? gene: mutation, Charset.defaultCharset()));
-                        final StringBuilder sb = new StringBuilder();
-                        pageCounts.keySet().forEach(key -> {
-                            if (pageCounts.get(key) > 0) {
-                                if (sb.length() == 0)
-                                    sb.append("Mutation:" + (mutation_term == null ? gene:mutation_term) + " -> " + s + " Page " + (key + 1) + ":" + pageCounts.get(key) + " mentions");
-                                else
-                                    sb.append(", " + s + " Page " + (key + 1) + ":" + pageCounts.get(key) + " mentions");
-                            }
-                        });
-                        // POI Limitation of maximum cell size is 32767 characters
-                        if (cell3.getStringCellValue().equals("")) {
-                            cell3.setCellValue(sb.length() > 32750 ? sb.substring(0,32750) : sb.toString());
-                        }
-                        else {
-                            int len = cell3.getStringCellValue().length();
-                            int remaining = 32750 - len;
-                            if (remaining > sb.length()) cell3.setCellValue(cell3.getStringCellValue() + " " + sb);
-                                  else if (remaining > 20) cell3.setCellValue(cell3.getStringCellValue() + " " + sb.substring(0, remaining));
-                        }
-                        v.setArticlePages(sb.toString());
-                    }
-                }
-
-            }
-            v.setAutomatedPMIds(cell1.getStringCellValue());   // Potentially all Tier "2" articles
-            v.setArticleURLs(cell2.getStringCellValue());
-            //v.setArticlePages(cell3.getStringCellValue());
-            v.setLastUpdate(DateTime.now());
-            String[] automatedPMIDs = cell1.getStringCellValue().split(", ");
-            String resultC = "";
-            for (String value : automatedPMIDs) {  // contained in both URLs and in the page lists
-                if (cell2.getStringCellValue().contains(value) && cell3.getStringCellValue().contains(value)) {
-                    if (resultC.equals("")) resultC = value;
-                    else resultC += ", " + value;
-                }  // created the final set
-            }
-            v.setConsensusPMIds(resultC);
-            cell1 = row1.createCell(9);
-            cell1.setCellValue(resultC);
-            assignTiers(v, pmIdPageCounts, geneSynonyms);
-            scoreKeywords(v, pl, false, true);
-            variantService.rescoreArticles(v);
-            variantService.rescoreArticlesHongxin(v);
-
-
-            cell1 = row1.createCell(10);
-            resultC = "";
-            if (v.getArticlesTier1() != null && v.getArticlesTier1().size() > 0) for (String value : v.getArticlesTier1()) {
-                if (resultC.equals("")) resultC = value;
-                else resultC += ", " + value;
-            }
-            cell1.setCellValue(resultC);
-
-            cell1 = row1.createCell(11);
-            resultC = "";
-            for (String value : v.getArticlesTier2()) {
-                if (resultC.equals("")) resultC = value;
-                else resultC += ", " + value;
-            }
-            cell1.setCellValue(resultC);
-            cell1 = row1.createCell(12);
-            resultC = "";
-            if (v.getScoreCode1() != null) for (String value: v.getScoreCode1()) {
-                if (resultC.equals("")) resultC = value;
-                else resultC += ", " + value;
-            }
-            cell1.setCellValue(resultC);
-            cell1 = row1.createCell(13);
-            resultC = "";
-            if (v.getScoreCode2() != null) for (String value: v.getScoreCode2()) {
-                if (resultC.equals("")) resultC = value;
-                else resultC += ", " + value;
-            }
-            cell1.setCellValue(resultC);
-
-            variantRepository.save(v);
-            count[0]++;
-
-            if (threaded && stop.equals(threadId)) {
-                stop = "";
-                return null;
-            }
-
+            pending = retry;
         }
+        if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+        if (!failed.isEmpty()) throw new IllegalStateException("Variants still failing after Solr retry: " + failed);
         for (int i = 0; i < 14; i++) firstSheet.autoSizeColumn(i);
         try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream();) {
             wb.write(outputStream);
             return outputStream.toByteArray();
-        } catch (IOException e) {
-            log.error(e.getMessage());
-            return null;
         }
+    }
+
+    private void analyzeVariant(Sheet firstSheet, Variant v, List<ProjectList> pl) {
+        if (v.getLastUpdate() != null && v.getLastUpdate().isAfter(DateTime.now().minusHours(12))) return;
+        String gene = v.getGene();
+        String mutation = null;
+        if (v.getMutation() != null) {
+            if (v.getMutation().toUpperCase().endsWith("FUSION")) mutation = v.getMutation().substring(0, v.getMutation().toUpperCase().indexOf(" FUSION"));
+            else mutation = v.getMutation();
+        }
+        if (mutation != null && (mutation.equals("") || mutation.equals("Oncogenic Mutations"))) {
+            log.info("Blank mutation or 'Oncogenic Mutations', continuing");
+            return;
+        }
+        //Optional<Target> ot = targetRepository.findBySymbol(gene);
+        //List<String> geneSynonyms = ot.map(target -> Arrays.asList(escape(target.getSynonyms()).split(";"))).orElse(null);
+        List<Target> targetList = targetRepository.findAllBySymbol(gene);  // treat multiple hits
+        List<String> geneSynonyms = null;
+        if (targetList != null && targetList.size() > 0) {
+            for (Target t : targetList) {
+                if (t.getSynonyms() != null) {
+                    if (geneSynonyms == null) geneSynonyms = new ArrayList<>(List.of(t.getSynonyms().split(";")));
+                    else geneSynonyms.addAll(Arrays.asList(t.getSynonyms().split(";")));
+                }
+            }
+        }
+        List<String> mutationSynonyms = (mutation != null && !AminoAcids.mutationSynonym(mutation).equalsIgnoreCase(mutation) ? new ArrayList<>() : null);
+        if (mutationSynonyms != null) mutationSynonyms.add(AminoAcids.mutationSynonym(mutation));
+        List<String> drugs = null;
+        List<String> cancerTypes = null;
+        List<String> hotspotSynonyms = mutation != null ? AminoAcids.hotspotSubstitution(mutation) : null;
+        if (hotspotSynonyms != null && mutationSynonyms != null) {
+            hotspotSynonyms.addAll(mutationSynonyms);
+            mutationSynonyms = hotspotSynonyms;
+        }
+        if (v.getDrugs() != null && v.getDrugs().length() > 0) {
+            drugs = Arrays.asList(v.getDrugs().split(", "));
+        }
+        boolean containsWildcard = false;
+        if (v.getCancerTypes() != null && v.getCancerTypes().length() > 0) cancerTypes = Collections.singletonList(v.getCancerTypes());
+        if (mutation != null && mutation.contains("*")) solrService.getSolrClientTool().setDefaultField("text_ws");
+        else solrService.getSolrClientTool().setDefaultField("text");
+        if (mutation != null && mutation.contains("?")) {
+            containsWildcard = true;
+            mutation = mutation.replace("?", "*");
+            if (mutationSynonyms != null && mutationSynonyms.size() > 0) {
+                mutationSynonyms.set(0, mutationSynonyms.get(0).replace("?", "*"));
+            }
+        }
+        SolrService.SearchResult result = solrService.searchSolr(500, Collections.singletonList(gene), Collections.singletonList(geneSynonyms), mutation != null ? Collections.singletonList(mutation) : null,
+                Collections.singletonList(mutationSynonyms), drugs, null, cancerTypes, null, null, null, null);
+        List<String> pmIdsRaw = result.getPmIds();
+        log.info("Pass 1 with 500 limit{}", pmIdsRaw);  // display before merging
+        final Map<String, String> supportingText = new HashMap<>();
+        List<String> pmIdsWithDuplicates = pmIdsRaw.stream().map(s -> {
+            if (s.contains("S")) {
+                if (supportingText.containsKey(s.substring(0, s.indexOf("S"))))
+                    supportingText.put(s.substring(0, s.indexOf("S")), supportingText.get(s.substring(0, s.indexOf("S"))) + "," + s);
+                else supportingText.put(s.substring(0, s.indexOf("S")), s);
+
+                return s.substring(0, s.indexOf("S"));
+            }
+            return s;
+        }).collect(Collectors.toList());
+        List<String> pmIds = new ArrayList<>(new LinkedHashSet<>(pmIdsWithDuplicates));
+        List<Article> articlesNoFull = articleRepository.findAllByPmIdInNoFullText(pmIds);
+        for (Article a: articlesNoFull) {
+            log.info("Trying to get article {}", a.getPmId());
+            if (!Boolean.TRUE.equals(a.getHasFullText()) && !fullTextService.addArticle(a)) {
+                mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(a.getId())),
+                        new Update().set("lastChecked", DateTime.now()), Article.class);
+            }
+        }
+        result = solrService.searchSolr(300, Collections.singletonList(gene), Collections.singletonList(geneSynonyms), mutation != null ? Collections.singletonList(mutation) : null,
+                Collections.singletonList(mutationSynonyms), drugs, null, cancerTypes, null, null, null, null);
+        pmIdsRaw = result.getPmIds();
+        supportingText.clear();
+        pmIdsWithDuplicates = pmIdsRaw.stream().map(s -> {
+            if (s.contains("S")) {
+                if (supportingText.containsKey(s.substring(0, s.indexOf("S"))))
+                    supportingText.put(s.substring(0, s.indexOf("S")), supportingText.get(s.substring(0, s.indexOf("S"))) + "," + s);
+                else supportingText.put(s.substring(0, s.indexOf("S")), s);
+
+                return s.substring(0, s.indexOf("S"));
+            }
+            return s;
+        }).collect(Collectors.toList());
+        pmIds = new ArrayList<>(new LinkedHashSet<>(pmIdsWithDuplicates));
+        Row row1 = firstSheet.createRow(firstSheet.getLastRowNum() + 1);
+        Cell cell1 = row1.createCell(0);
+        cell1.setCellValue(gene);
+        cell1 = row1.createCell(1);
+        cell1.setCellValue(mutation);
+        if (v.getCancerTypes() != null && v.getCancerTypes().length() > 0) {
+            cell1 = row1.createCell(2);
+            cell1.setCellValue(v.getCancerTypes());
+        }
+        if (v.getDrugs() != null && v.getDrugs().length() > 0) {
+            cell1 = row1.createCell(3);
+            cell1.setCellValue(v.getDrugs());
+        }
+        if (v.getCuratedPMIds() != null && v.getCuratedPMIds().length() > 0) {
+            cell1 = row1.createCell(5);
+            cell1.setCellValue(v.getCuratedPMIds());
+        }
+        cell1 = row1.createCell(6);   // DISCOVERED PMIDs!!
+        cell1.setCellValue("");
+        for (String p : pmIds) {
+            if (cell1.getStringCellValue().equals("")) cell1.setCellValue(p);
+            else cell1.setCellValue(cell1.getStringCellValue()+", " + p);
+        }
+        Cell cell2 = row1.createCell(7);   // DOCUMENTS AND SUPPORTING URLs (links)
+        cell2.setCellValue("");
+        Cell cell3 = row1.createCell(8);   // PAGES OF EACH DOCUMENT AND COUNTS!
+        cell3.setCellValue("");
+        if (containsWildcard && mutation != null && mutation.contains("*")) {
+            mutation.replace("*", "");
+            if (mutationSynonyms != null && mutationSynonyms.size() > 0) mutationSynonyms.set(0, mutationSynonyms.get(0).replace("*", ""));
+        }
+        String mutation_term = mutation;  // effectively final mutation variable
+        Map<String, Integer> pmIdPageCounts = new HashMap<>(); // pageCount for each PMID
+        for (String s: pmIds) {
+            if (supportingText.containsKey(s)) {
+                List<String> supporting = new ArrayList<>();
+                if (supportingText.get(s).contains(",")) {
+                    String[] docs = supportingText.get(s).split(",");
+                    supporting.addAll(Arrays.asList(docs));
+                } else supporting.add(supportingText.get(s));
+                for (String supplement: supporting) {
+                    if (cell2.getStringCellValue().equals("")) {
+                        cell2.setCellValue("https://curationsystem.org/intuition/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
+                        v.setArticleURLs("https://curationsystem.org/intuition/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
+                    }
+                    else {
+                        cell2.setCellValue(cell2.getStringCellValue() + " " + "https://curationsystem.org/intuition/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
+                        v.setArticleURLs(v.getArticleURLs() + " " + "https://curationsystem.org/intuition/getPDF/" + supplement + ".pdf?terms=" + URLEncoder.encode(mutation == null ? gene : mutation, Charset.defaultCharset()));
+                    }
+                    textService.setupPageNumbers(supplement, mutation == null ? gene : mutation);
+                    //Map<String, Map<Integer, Integer>> termMap = PDFEditorUtil.countPagesPerTerm(fullTextService.getSupportingPDF(supplement), Collections.singletonList(mutation));
+                    Map<Integer, Integer> pageCounts = textService.getPageCounts();//termMap.get(mutation);
+                    if (mutation != null && mutationSynonyms != null && mutationSynonyms.size() == 1) {
+                        Map<Integer, Integer> pageCounts2 = null;
+                        textService.setupPageNumbers(supplement, mutationSynonyms.get(0));
+                        pageCounts2 = textService.getPageCounts();
+                        pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
+                    } else if (mutationSynonyms != null && mutationSynonyms.size() > 1) {  // new 3/9/22
+                        Map<Integer, Integer> pageCounts2 = null;
+                        for (String mutationSyn : mutationSynonyms) {
+                            textService.setupPageNumbers(supplement, mutationSyn);
+                            pageCounts2 = textService.getPageCounts();
+                            pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
+                        }
+                    }
+                    //pageCounts.values().removeAll(Collections.singletonList(0));
+                    final StringBuilder sb = new StringBuilder();
+                    pageCounts.keySet().forEach(key -> {
+                        if (pageCounts.get(key) > 0) {
+                            if (sb.length() == 0)
+                                sb.append("Mutation:" + mutation_term + " -> " + supplement + " Page " + (key+1) + ":" + pageCounts.get(key) + " mentions");
+                            else
+                                sb.append(", " + supplement + " Page " + (key+1) + ":" + pageCounts.get(key) + " mentions");
+                        }
+                    });
+                    if (cell3.getStringCellValue().equals("")) {
+                        cell3.setCellValue(sb.length() > 32750 ? sb.substring(0,32750) : sb.toString());
+                        v.setArticlePages(sb.toString());
+                    }
+                    else {
+                        int len = cell3.getStringCellValue().length();
+                        int remaining = 32750 - len;
+                        if (remaining > sb.length()) cell3.setCellValue(cell3.getStringCellValue() + " " + sb);
+                        else if (remaining > 20) cell3.setCellValue(cell3.getStringCellValue() + " " + sb.substring(0, remaining));
+                        v.setArticlePages(v.getArticlePages()+" "+sb);
+                    }
+                }
+            }
+            if (fullTextRepository.existsById(s)) {
+                //Map<String, Map<Integer, Integer>> termMap = PDFEditorUtil.countPagesPerTerm(fullTextService.getMainPDF(s), Collections.singletonList(mutation));
+                textService.setupPageNumbers(s, mutation == null ? gene: mutation);
+                final Map<Integer, Integer> pageCounts = textService.getPageCounts();//termMap.get(mutation);
+                if (mutation != null && mutationSynonyms != null && mutationSynonyms.size() == 1) {
+                    Map<Integer, Integer> pageCounts2 = null;
+                    textService.setupPageNumbers(s, mutationSynonyms.get(0));
+                    pageCounts2 = textService.getPageCounts();
+                    pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
+                } else if (mutationSynonyms != null && mutationSynonyms.size() > 1) {
+                    Map<Integer, Integer> pageCounts2 = null;
+                    for (String mutationSyn: mutationSynonyms) {
+                        textService.setupPageNumbers(s, mutationSyn);
+                        pageCounts2 = textService.getPageCounts();
+                        pageCounts2.forEach((key, value) -> pageCounts.merge(key, value, Integer::sum));
+                    }
+                }
+                int total = pageCounts.values().parallelStream().reduce(0, Integer::sum);
+                pmIdPageCounts.put(s, total);
+               // if (textService.validateText(pmIdText.get(s), gene, mutation, total)) {
+                    //pageCounts.values().removeAll(Collections.singletonList(0));
+                if (pageCounts.keySet().size() > 0) {
+                    if (cell2.getStringCellValue().equals(""))
+                        cell2.setCellValue("https://curationsystem.org/intuition/getPDF/" + s + ".pdf?terms=" + URLEncoder.encode(mutation == null? gene: mutation, Charset.defaultCharset()));
+                    else
+                        cell2.setCellValue(cell2.getStringCellValue() + " " + "https://curationsystem.org/intuition/getPDF/" + s + ".pdf?terms=" + URLEncoder.encode(mutation == null? gene: mutation, Charset.defaultCharset()));
+                    final StringBuilder sb = new StringBuilder();
+                    pageCounts.keySet().forEach(key -> {
+                        if (pageCounts.get(key) > 0) {
+                            if (sb.length() == 0)
+                                sb.append("Mutation:" + (mutation_term == null ? gene:mutation_term) + " -> " + s + " Page " + (key + 1) + ":" + pageCounts.get(key) + " mentions");
+                            else
+                                sb.append(", " + s + " Page " + (key + 1) + ":" + pageCounts.get(key) + " mentions");
+                        }
+                    });
+                    // POI Limitation of maximum cell size is 32767 characters
+                    if (cell3.getStringCellValue().equals("")) {
+                        cell3.setCellValue(sb.length() > 32750 ? sb.substring(0,32750) : sb.toString());
+                    }
+                    else {
+                        int len = cell3.getStringCellValue().length();
+                        int remaining = 32750 - len;
+                        if (remaining > sb.length()) cell3.setCellValue(cell3.getStringCellValue() + " " + sb);
+                              else if (remaining > 20) cell3.setCellValue(cell3.getStringCellValue() + " " + sb.substring(0, remaining));
+                    }
+                    v.setArticlePages(sb.toString());
+                }
+            }
+
+        }
+        v.setAutomatedPMIds(cell1.getStringCellValue());   // Potentially all Tier "2" articles
+        v.setArticleURLs(cell2.getStringCellValue());
+        //v.setArticlePages(cell3.getStringCellValue());
+        v.setLastUpdate(DateTime.now());
+        String[] automatedPMIDs = cell1.getStringCellValue().split(", ");
+        String resultC = "";
+        for (String value : automatedPMIDs) {  // contained in both URLs and in the page lists
+            if (cell2.getStringCellValue().contains(value) && cell3.getStringCellValue().contains(value)) {
+                if (resultC.equals("")) resultC = value;
+                else resultC += ", " + value;
+            }  // created the final set
+        }
+        v.setConsensusPMIds(resultC);
+        cell1 = row1.createCell(9);
+        cell1.setCellValue(resultC);
+        assignTiers(v, pmIdPageCounts, geneSynonyms);
+        scoreKeywords(v, pl, false, true);
+        variantService.rescoreArticles(v);
+        variantService.rescoreArticlesHongxin(v);
+
+
+        cell1 = row1.createCell(10);
+        resultC = "";
+        if (v.getArticlesTier1() != null && v.getArticlesTier1().size() > 0) for (String value : v.getArticlesTier1()) {
+            if (resultC.equals("")) resultC = value;
+            else resultC += ", " + value;
+        }
+        cell1.setCellValue(resultC);
+
+        cell1 = row1.createCell(11);
+        resultC = "";
+        for (String value : v.getArticlesTier2()) {
+            if (resultC.equals("")) resultC = value;
+            else resultC += ", " + value;
+        }
+        cell1.setCellValue(resultC);
+        cell1 = row1.createCell(12);
+        resultC = "";
+        if (v.getScoreCode1() != null) for (String value: v.getScoreCode1()) {
+            if (resultC.equals("")) resultC = value;
+            else resultC += ", " + value;
+        }
+        cell1.setCellValue(resultC);
+        cell1 = row1.createCell(13);
+        resultC = "";
+        if (v.getScoreCode2() != null) for (String value: v.getScoreCode2()) {
+            if (resultC.equals("")) resultC = value;
+            else resultC += ", " + value;
+        }
+        cell1.setCellValue(resultC);
+
+        saveAnalysisFields(v, new Update()
+                .set("automatedPMIds", v.getAutomatedPMIds())
+                .set("articleURLs", v.getArticleURLs())
+                .set("articlePages", v.getArticlePages())
+                .set("consensusPMIds", v.getConsensusPMIds())
+                .set("lastUpdate", v.getLastUpdate())
+                .set("articlesTier1", v.getArticlesTier1())
+                .set("articlesTier2", v.getArticlesTier2())
+                .set("total", v.getTotal())
+                .set("scores1", v.getScores1())
+                .set("scores2", v.getScores2())
+                .set("scoreCode1", v.getScoreCode1())
+                .set("scoreCode2", v.getScoreCode2())
+                .set("keywordScores", v.getKeywordScores())
+                .set("newScores", v.getNewScores()));
     }
 
     @AllArgsConstructor
@@ -527,7 +546,10 @@ public class AnalyticsServiceImpl implements AnalyticsService {
             v.setArticlesTier1(new ArrayList<>());
             v.setArticlesTier2(new ArrayList<>());
             v.setTotal(0);
-            variantRepository.save(v);
+            saveAnalysisFields(v, new Update()
+                    .set("articlesTier1", v.getArticlesTier1())
+                    .set("articlesTier2", v.getArticlesTier2())
+                    .set("total", v.getTotal()));
             return;
         }
         if (v.getMutation() == null || v.getMutation().equals("")) return;
@@ -577,7 +599,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         if (mutation.contains(" Fusion")) mutation = mutation.substring(0, mutation.indexOf(" Fusion"));
         log.info("Scoring articles for geneNames {} and mutation {} with mutationSynonym {}", geneNames, mutation, mutationSynonym);
         for (String s : highArticles) {
-            String text = solrService.getText(solrService.findArticle(s));
+            String text = solrService.getArticleText(s);
             String snippet = text;
             int refpos = textService.getReferencesPosition(snippet);
             if ((refpos != -1 && snippet.indexOf(mutation) > refpos) || !snippet.contains(mutation)) {
@@ -727,7 +749,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         // see what can be scored from the 'crummy' articles
         for (int i = 0; i < lowArticles.size(); i++) {
             String s = lowArticles.get(i);
-            String text = solrService.getText(solrService.findArticle(s));
+            String text = solrService.getArticleText(s);
             String snippet = text;
             int refpos = textService.getReferencesPosition(snippet);
             if ((refpos != -1 && snippet.indexOf(mutation) > refpos) || !snippet.contains(mutation)) {
@@ -921,7 +943,6 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         v.setTotal(tier1.size()+tier2.size());
         v.setScoreCode1(scoreCodes1);
         v.setScoreCode2(scoreCodes2);
-        //variantRepository.save(v); // [saved in processVariants]
 
     }
 
@@ -958,7 +979,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         if (variant.getArticlesTier1() == null || variant.getArticlesTier1().size() == 0) {
             log.info("Skipping keywords for {}, no articles exist.", variant.getDescriptor());
             variant.setKeywordScores(new ArrayList<>());
-            variantRepository.save(variant);
+            saveAnalysisFields(variant, new Update().set("keywordScores", variant.getKeywordScores()));
             return;
         }
         log.info("Scoring keywords for {}", variant.getDescriptor());
@@ -995,9 +1016,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
                 try {
                     resultMap = solrService.getSolrClientTool().queryCount("knowledge", keyword, fq);
                 } catch (IOException | SolrServerException e) {
-                    log.error("AN ERROR OCCURRED WITH queryCount() = {}", e.getMessage());
-                    e.printStackTrace();
-                    return;
+                    throw new SolrException(SolrException.ErrorCode.SERVER_ERROR, "Keyword scoring failed for " + variant.getDescriptor(), e);
                 }
                 DocumentObjectBinder binder = new DocumentObjectBinder();
                 List<SolrItem> items = binder.getBeans(SolrItem.class, resultMap.getDocs());
@@ -1020,7 +1039,11 @@ public class AnalyticsServiceImpl implements AnalyticsService {
             keywordScores.add(scores.get(key));
         }
         variant.setKeywordScores(keywordScores);
-        variantRepository.save(variant);
+        saveAnalysisFields(variant, new Update().set("keywordScores", variant.getKeywordScores()));
+    }
+
+    private void saveAnalysisFields(Variant variant, Update update) {
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(variant.getId())), update, Variant.class);
     }
 
     private int getAfter(Object mapValue, String phrase) {
@@ -1050,6 +1073,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         try (FileInputStream inputStream = new FileInputStream(filename);) {
             wb = new XSSFWorkbook(inputStream);
             firstSheet = wb.getSheetAt(0);
+            wb.close();
         } catch (IOException e) {
             e.printStackTrace();
             return null;
@@ -1118,21 +1142,4 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         return pmid;
     }
 
-    public String getKey() {
-        return key;
-    }
-
-    public void setKey(String key) {
-        this.key = key;
-    }
-
-    @Override
-    public void setThread(String id) {
-        this.thread = id;
-    }
-
-    @Override
-    public void setThreadStop(String id) {
-        this.stop = id;
-    }
 }

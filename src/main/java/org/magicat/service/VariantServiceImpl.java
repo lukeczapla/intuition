@@ -12,6 +12,10 @@ import org.magicat.repository.VariantRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
@@ -29,16 +33,18 @@ public class VariantServiceImpl implements VariantService {
     private final VariantRepository variantRepository;
     private final ArticleService articleService;
     private final ArticleRepository articleRepository;
+    private final MongoTemplate mongoTemplate;
 
     @Autowired
     public VariantServiceImpl(org.magicat.service.FullTextService fullTextService, SolrService solrService, FullTextRepository fullTextRepository, VariantRepository variantRepository,
-                              ArticleService articleService, ArticleRepository articleRepository) {
+                              ArticleService articleService, ArticleRepository articleRepository, MongoTemplate mongoTemplate) {
         this.fullTextService = fullTextService;
         this.solrService = solrService;
         this.fullTextRepository = fullTextRepository;
         this.variantRepository = variantRepository;
         this.articleService = articleService;
         this.articleRepository = articleRepository;
+        this.mongoTemplate = mongoTemplate;
     }
 
     @Override
@@ -202,7 +208,8 @@ public class VariantServiceImpl implements VariantService {
             newScores.add(new Variant.NewScore(r.getTotal(), r.getAlterationScore(), r.getFunctionalScore(), r.getPmId()));
         }
         variant.setNewScores(newScores);
-        variantRepository.save(variant);
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(variant.getId())),
+                new Update().set("newScores", newScores), Variant.class);
     }
 
     @Override
@@ -258,7 +265,14 @@ public class VariantServiceImpl implements VariantService {
             }
             variant.getKeywordScores().set(i, articleData.get(i).fscore);
         }
-        variantRepository.save(variant);
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(variant.getId())), new Update()
+                .set("articlesTier1", variant.getArticlesTier1())
+                .set("articlesTier2", variant.getArticlesTier2())
+                .set("scores1", variant.getScores1())
+                .set("scores2", variant.getScores2())
+                .set("scoreCode1", variant.getScoreCode1())
+                .set("scoreCode2", variant.getScoreCode2())
+                .set("keywordScores", variant.getKeywordScores()), Variant.class);
 
     }
 
@@ -321,7 +335,7 @@ public class VariantServiceImpl implements VariantService {
             cell = row.createCell(6);
             if (v.getAutomatedPMIds() != null) cell.setCellValue(v.getAutomatedPMIds());
             cell = row.createCell(7);
-            if (v.getArticleURLs() != null) cell.setCellValue(v.getArticleURLs());
+            if (v.getArticleURLs() != null) cell.setCellValue(v.getArticleURLs().replaceAll("aimlcoe.mskcc.org/knowledge", "curationsystem.org/intuition"));
             cell = row.createCell(8);
             if (v.getArticlePages() != null) cell.setCellValue(v.getArticlePages());
             cell = row.createCell(9);

@@ -43,7 +43,7 @@ public class WordMINDImpl implements WordMIND, Serializable {
                 documents = solrService.getSolrClientTool().find("knowledge", "*", "id,pmid,pmid_supporting,text", 10000, null);
             }
             for (SolrDocument doc : documents) {
-
+                articleTexts.put(Long.parseLong(doc.get("pmid").toString()), doc.get("text").toString());
             }
 
         } catch (IOException | SolrServerException e) {

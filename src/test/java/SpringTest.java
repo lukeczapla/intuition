@@ -43,6 +43,9 @@ import java.util.Optional;
 public class SpringTest {
 
     @Autowired
+    ScheduledTasks scheduledTasks;
+
+    @Autowired
     MapService mapService;
     @Autowired
     ArticleService articleService;
@@ -272,7 +275,7 @@ public class SpringTest {
                     article.setTitle(article.getTitle() + ": Supporting Document " + a.getPmId().substring(a.getPmId().indexOf("S")));
                 } else article = articleRepository.findByPmId(a.getPmId());
                 try {
-                    String fileURL = "https://aimlcoe.mskcc.org/knowledge/getPDF/" + a.getPmId() + ".pdf";
+                    String fileURL = "https://curationsystem.org/intuition/getPDF/" + a.getPmId() + ".pdf";
                     if (solrClientTool.find("knowledge", "attr_fileurl:\"" + fileURL + "\"").size() == 0) {
                         log.info("Adding fulltext for " + a.getPmId());
                         solrClientTool.add("knowledge", SolrClientTool.randomId(), article.getTitle(), article.getAuthors(), fileURL, null, a.getTextEntry());
@@ -332,32 +335,7 @@ public class SpringTest {
     @Test
     public void pullDaily() {
         ScheduledTasks.updateArticles = false;
-        Optional<GlobalTimestamp> ogt = globalTimestampRepository.findById("articles");
-        if (ogt.isEmpty()) {
-            log.error("BUMMER, gotta bounce there's an error in the daily pull!");
-            return;
-        }
-        GlobalTimestamp gt = ogt.get();
-        int pageNumber = 0;
-        if (gt.getNotes() != null) {
-            String notes = gt.getNotes();
-            pageNumber = Integer.parseInt(notes.split(" ")[0])/50000;
-            log.info("Got notes {}, page number is {}", notes, pageNumber);
-        } else {
-            pageNumber = (int)(articleRepository.count() / 50000);
-        }
-        log.info("We are on page number {} of page size {}", pageNumber, 50000);
-        long oldTotal = articleRepository.count();
-        gt.setAfter(DateTime.now().plusDays(2));
-        globalTimestampRepository.save(gt);
-        articleService.updateArticlesPubmedRecent();
-        log.info("Recording notes: {} articles now in system, added {}", articleRepository.count(),  (articleRepository.count()-oldTotal));
-        gt.setNotes(articleRepository.count() + " articles now in system, added " + (articleRepository.count()-oldTotal) + " articles");
-        globalTimestampRepository.save(gt);
-        log.info("Updating page {} of pageSize {}", pageNumber, 50000);
-        articleService.updateCitations(pageNumber, 50000);
-        articleService.addCitationRecords(pageNumber, 50000);
-        solrService.updateSolrArticles(pageNumber, 50000);
+        scheduledTasks.refreshArticles(globalTimestampRepository.findById("articles").orElseThrow());
     }
 
     @Test

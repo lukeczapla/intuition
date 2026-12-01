@@ -91,7 +91,7 @@ public class XMLParser {
 
                 try {
                     Method toMethod = obj.getClass().getMethod(toName, fromMethod.getReturnType());
-                    Object value = fromMethod.invoke(update, null);
+                    Object value = fromMethod.invoke(update/*, null*/);
                     if (value != null) {
                         toMethod.invoke(obj, value);
                     }

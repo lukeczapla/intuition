@@ -21,6 +21,7 @@ public interface SolrService {
 
     void addArticle(String pmid);
 
+    String getArticleText(String pmId);
     String getText(SolrDocument item);
     SolrDocument findArticle(String pmId);
     boolean deleteArticle(String pmId);

@@ -26,6 +26,8 @@ import javax.xml.bind.Unmarshaller;
 
 import static org.magicat.util.SolrClientTool.escape;
 
+import org.apache.solr.common.SolrException;
+
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
@@ -87,8 +89,7 @@ public class SolrServiceImpl implements SolrService {
                     try {
                         sdl = solrClientTool.find("knowledge", "pmid:"+a.getPmId() + " AND -pmid_supporting:*");
                     } catch (SolrServerException | IOException e) {
-                        log.error("solrClientTool.find: {}", e.getMessage());
-                        e.printStackTrace();
+                        throw new IllegalStateException("solrClientTool.find failed", e);
                     }
                     if (sdl != null && sdl.size() > 0) {
                         if (sdl.size() == 1) return;
@@ -143,8 +144,7 @@ public class SolrServiceImpl implements SolrService {
                         solrClientTool.deleteMany("knowledge", deletedIds);
                     }
                 } catch (SolrServerException | IOException e) {
-                    log.error("SolrClientTool.addUpdateDeleteMany/deleteMany: {}", e.getMessage());
-                    e.printStackTrace();
+                    throw new IllegalStateException("SolrClientTool.addUpdateDeleteMany/deleteMany failed", e);
                 }
                 //articleRepository.saveAll(articleList);
                 newIds.clear();
@@ -447,8 +447,7 @@ public class SolrServiceImpl implements SolrService {
             }
             return new SearchResult(result, pmIds, scores);
         } catch (IOException|SolrServerException e) {
-            log.error(e.getMessage());
-            return null;
+            throw new SolrException(SolrException.ErrorCode.SERVER_ERROR, "Variant search failed", e);
         }
     }
 
@@ -481,45 +480,30 @@ public class SolrServiceImpl implements SolrService {
 
     @Override
     public SolrDocument findArticle(String pmId) {
-        boolean supplementary = pmId.contains("S");
+        String query = (pmId.contains("S") ? "pmid_supporting:" : "-pmid_supporting:* AND pmid:") + quote(pmId);
         try {
-            SolrDocumentList sdl = solrClientTool.find("knowledge", (supplementary ? "pmid_supporting:" : "-pmid_supporting:* AND pmid:") + '"' + pmId + '"');
-            if (sdl.size() == 1) {
-                return sdl.get(0);
-            }
-            if (sdl.size() == 0) {
-                log.error("No SolrDocument found for PMID {}, trying to create", pmId);
-                addArticle(pmId);
-                solrClientTool.refreshCollection("knowledge");
-                sdl = solrClientTool.find("knowledge", (supplementary ? "pmid_supporting:" : "-pmid_supporting:* AND pmid:") + '"' + pmId + '"');
-                if (sdl.size() == 1) return sdl.get(0);
-                log.error("Still could not find the record in collection");
-                return null;
-            } else {  // one or more duplicates! delete one.
-                Long max = 0L;
-                SolrDocument maxDoc = sdl.get(0);
-                for (int i = 0; i < sdl.size(); i++) {
-                    SolrDocument doc = sdl.get(i);
-                    Long d = (Long)doc.get("_version_");
-                    if (d > max) {
-                        max = d;
-                        maxDoc = doc;
-                    }
-                }
-                for (int i = 0; i < sdl.size(); i++) {
-                    SolrDocument doc = sdl.get(i);
-                    Long d = (Long)doc.get("_version_");
-                    if (d < max) {
-                        log.info("Duplicate Solr document: Deleting result {}", i);
-                        solrClientTool.delete("knowledge", (String)doc.get("id"), true);
-                    }
-                }
-                return maxDoc;
-            }
+            SolrDocumentList matches = solrClientTool.find("knowledge", query);
+            return matches.stream().max(Comparator.comparingLong(doc -> {
+                Object version = doc.getFieldValue("_version_");
+                return version instanceof Number ? ((Number) version).longValue() : Long.MIN_VALUE;
+            })).orElse(null);
         } catch (IOException | SolrServerException e) {
-            log.error(e.getMessage());
-            return null;
+            throw new SolrException(SolrException.ErrorCode.SERVER_ERROR, "Solr lookup failed for PMID " + pmId, e);
         }
+    }
+
+    @Override
+    public String getArticleText(String pmId) {
+        SolrDocument doc = findArticle(pmId);
+        if (doc != null && doc.getFirstValue("text") != null) return getText(doc);
+        if (pmId.contains("S")) {
+            FullText supplement = fullTextRepository.findFullTextFor(pmId);
+            if (supplement != null && supplement.getTextEntry() != null) return supplement.getTextEntry();
+        } else {
+            Article article = articleRepository.findByPmId(pmId);
+            if (article != null) return Article.toText(article);
+        }
+        throw new SolrException(SolrException.ErrorCode.NOT_FOUND, "No text available for PMID " + pmId);
     }
 
     @Override

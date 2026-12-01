@@ -278,6 +278,7 @@ public class MCNetwork {
                 //         .updater(new Sgd(0.2))
                 .dropOut(0.9)
                 .updater(new Nesterovs(learningRate, momentum)).build();
+        model.setConf(config);
         model.init();
         for (int i = 0; i < nSteps; i++)
             model.fit(training);
@@ -422,7 +423,8 @@ public class MCNetwork {
         }
 
         //log.info(eval.stats());
-        return eval.f1();
+        //return eval.f1();
+        return value;
     }
 
     public void resetEquilibrated() {

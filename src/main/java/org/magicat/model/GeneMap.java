@@ -27,7 +27,7 @@ public class GeneMap {
 
     private Integer[] pmIds;
 
-    private String synonyms = null;
+    private String synonyms;
 
 
     public String getSymbol() {

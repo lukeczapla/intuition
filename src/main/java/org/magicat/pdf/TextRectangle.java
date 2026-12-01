@@ -745,7 +745,7 @@ public class TextRectangle implements Serializable {
                 if (midY < Y2 && fontSize < fontSize2) {
                     result += "^^(" + t.toString().replace("ﬂ", "fl");
                     TextPosition t3 = i+1 < textPositions.size() ? textPositions.get(i+1) : null;
-                    while (i+1 < textPositions.size() && t3.getY() + t3.getFont().getFontDescriptor().getCapHeight()/2000*t3.getFontSizeInPt() < Y2 && t3.getFontSizeInPt() < fontSize2) {
+                    while (i+1 < textPositions.size() && t3 != null && t3.getY() + t3.getFont().getFontDescriptor().getCapHeight()/2000*t3.getFontSizeInPt() < Y2 && t3.getFontSizeInPt() < fontSize2) {
                         i++;
                         result += textPositions.get(i).toString().replace("ﬂ", "fl");
                         if (i+1 < textPositions.size()) t3 = textPositions.get(i+1);
@@ -757,7 +757,7 @@ public class TextRectangle implements Serializable {
                 else if (Y > midY2 && fontSize < fontSize2) { // NEW!
                     result += "__(" + t.toString().replace("ﬂ", "fl");
                     TextPosition t3 = i+1 < textPositions.size() ? textPositions.get(i+1) : null;
-                    while (i+1 < textPositions.size() && t3.getY() > midY2 && t3.getFontSizeInPt() < fontSize2) {
+                    while (i+1 < textPositions.size() && t3 != null && t3.getY() > midY2 && t3.getFontSizeInPt() < fontSize2) {
                         i++;
                         result += textPositions.get(i);
                         if (i+1 < textPositions.size()) t3 = textPositions.get(i+1);
@@ -790,7 +790,7 @@ public class TextRectangle implements Serializable {
                 if (midY < Y2 && fontSize < fontSize2) {
                     result += "^^(" + t.toString().replace("ﬂ", "fl");
                     TextPosition t3 = i+1 < textPositions.size() ? textPositions.get(i+1) : null;
-                    while (i+1 < textPositions.size() && t3.getY() + t3.getFont().getFontDescriptor().getCapHeight()/2000*t3.getFontSizeInPt() < Y2 && t3.getFontSizeInPt() < fontSize2) {
+                    while (i+1 < textPositions.size() && t3 != null && t3.getY() + t3.getFont().getFontDescriptor().getCapHeight()/2000*t3.getFontSizeInPt() < Y2 && t3.getFontSizeInPt() < fontSize2) {
                         i++;
                         result += textPositions.get(i).toString().replace("ﬂ", "fl");
                         if (i+1 < textPositions.size()) t3 = textPositions.get(i+1);
@@ -802,7 +802,7 @@ public class TextRectangle implements Serializable {
                 else if (Y > midY2 && fontSize < fontSize2) { // NEW!
                     result += "__(" + t.toString().replace("ﬂ", "fl");
                     TextPosition t3 = i+1 < textPositions.size() ? textPositions.get(i+1) : null;
-                    while (i+1 < textPositions.size() && t3.getY() > midY2 && t3.getFontSizeInPt() < fontSize2) {
+                    while (i+1 < textPositions.size() && t3 != null && t3.getY() > midY2 && t3.getFontSizeInPt() < fontSize2) {
                         i++;
                         result += textPositions.get(i);
                         if (i+1 < textPositions.size()) t3 = textPositions.get(i+1);

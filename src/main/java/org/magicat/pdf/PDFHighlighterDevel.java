@@ -1,24 +1,22 @@
 package org.magicat.pdf;
 
-import java.io.*;
-import java.util.ArrayList;
-import java.util.List;
-
 import lombok.ToString;
-//import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.graphics.color.PDColor;
 import org.apache.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotation;
-//import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationHighlight;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationTextMarkup;
 import org.apache.pdfbox.pdmodel.interactive.measurement.PDViewportDictionary;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.io.*;
+import java.util.ArrayList;
+import java.util.List;
 
 @ToString
 public class PDFHighlighterDevel extends PDFTextStripper {
@@ -47,7 +45,7 @@ public class PDFHighlighterDevel extends PDFTextStripper {
         try {
             //Loading an existing document
             File file = new File(fileName);
-            PDDocument document = PDDocument.load(file);// Loader.loadPDF(file);
+            PDDocument document = PDDocument.load(file);
             setTerms(terms);
 
             //extended PDFTextStripper class
@@ -77,7 +75,6 @@ public class PDFHighlighterDevel extends PDFTextStripper {
                 //get current page
                 PDPage page = document.getPage(page_index);
 
-                PDRectangle rect = page.getMediaBox();
                 System.out.println("Page " + page_index + " mediabox:");
                 System.out.println("Top right: " + r.getUpperRightX() + "," + r.getUpperRightY() + " and lower left: " + r.getLowerLeftX() + "," + r.getLowerLeftY());
 
@@ -88,8 +85,9 @@ public class PDFHighlighterDevel extends PDFTextStripper {
                 PDColor yellow = new PDColor(new float[]{1.0f, 0.412f, 0.706f}, PDDeviceRGB.INSTANCE);
 
                 //Page height and width
-                page_height = page.getMediaBox().getHeight();
-                page_width = page.getMediaBox().getWidth();
+                PDRectangle rect = page.getMediaBox();
+                page_height = rect.getHeight();
+                page_width = rect.getWidth();
 
                 //Scan collected coordinates
                 for (int i = 0; i < coordinates.size(); i++) {
@@ -120,7 +118,7 @@ public class PDFHighlighterDevel extends PDFTextStripper {
                     }
 
                     //Add an annotation for each scanned word
-                    PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);//new PDAnnotationHighlight();//new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
+                    PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
                     txtMark.setColor(yellow);
                     txtMark.setConstantOpacity((float) 0.3); // 30% transparent
                     PDRectangle position = new PDRectangle();
@@ -160,7 +158,7 @@ public class PDFHighlighterDevel extends PDFTextStripper {
 
         try {
             //Loading an existing document
-            PDDocument document = PDDocument.load(input);//Loader.loadPDF(input);
+            PDDocument document = PDDocument.load(input);
             setTerms(terms);
 
             //extended PDFTextStripper class
@@ -236,7 +234,7 @@ public class PDFHighlighterDevel extends PDFTextStripper {
                         }
 
                         //Add an annotation for each scanned word
-                        PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);//new PDAnnotationHighlight();//new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
+                        PDAnnotationTextMarkup txtMark = new PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT);
                         txtMark.setColor(yellow);
                         txtMark.setConstantOpacity((float) 0.3); // 30% transparent
                         PDRectangle position = new PDRectangle();

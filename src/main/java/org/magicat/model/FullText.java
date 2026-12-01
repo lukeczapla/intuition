@@ -25,6 +25,10 @@ public class FullText {
     private Boolean indexedChroma;
     private String embeddingModel;
 
+    public boolean indexedWith(String modelName) {
+        return Boolean.TRUE.equals(indexedChroma) && modelName.equals(embeddingModel);
+    }
+
     public String getEmbeddingModel() {
         return embeddingModel;
     }

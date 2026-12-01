@@ -1,5 +1,5 @@
 
-import React, {useEffect, useState, createRef} from 'react';
+import React, {useEffect, useMemo, useState, createRef} from 'react';
 import Select from 'react-select';
 import bsCustomFileInput from 'bs-custom-file-input';
 import Dropdown from 'react-bootstrap/Dropdown';
@@ -20,23 +20,51 @@ import ListGroup from 'react-bootstrap/ListGroup';
 import Modal from "react-bootstrap/Modal";
 
 
-function JobModal(props) {
+async function responseText(response) {
+    if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
+    return response.text();
+}
+
+function JobModal({jobName, show, onHide}) {
+    const [status, setStatus] = useState("");
+    useEffect(() => {
+        if (!show || !jobName) return;
+        let active = true;
+        let timer;
+        async function poll() {
+            try {
+                const result = await fetch(endpoint + "/checkStatus/" + jobName).then(responseText);
+                if (!active) return;
+                if (result === jobName) {
+                    setStatus("Running");
+                    timer = setTimeout(poll, 3000);
+                } else if (result.startsWith("done-")) setStatus("Completed");
+                else if (result.startsWith("failed-")) setStatus("Failed");
+                else if (result.startsWith("cancelled-")) setStatus("Cancelled");
+                else setStatus("Status unavailable");
+            } catch (error) {
+                if (active) {
+                    setStatus("Checking status again shortly");
+                    timer = setTimeout(poll, 3000);
+                }
+            }
+        }
+        setStatus("Checking status");
+        poll();
+        return () => { active = false; clearTimeout(timer); };
+    }, [jobName, show]);
+
     return (
-        <Modal {...props} size="lg" aria-labelledby="contained-modal-title-vcenter" centered>
+        <Modal show={show} onHide={onHide} size="lg" aria-labelledby="contained-modal-title-vcenter" centered>
             <Modal.Header closeButton>
-                <Modal.Title id="contained-modal-title-vcenter">
-                    Job is Submitted {props.jobName !== "" && " - Your job has code " + props.jobName}
-                </Modal.Title>
+                <Modal.Title id="contained-modal-title-vcenter">Variant analysis</Modal.Title>
             </Modal.Header>
             <Modal.Body>
-                <h4>Your Calculation is Running</h4>
-                <p>
-                    You can check on the progress of the process under the Resources tab.  Curating a single item may finish
-                    right away, but running all terms under a key with many items can take an hour or two to finish.
-                </p>
+                <h4>{jobName ? status : "Completed"}</h4>
+                {jobName && <p>Job {jobName}</p>}
             </Modal.Body>
             <Modal.Footer>
-                <Button onClick={props.onHide}>Close</Button>
+                <Button onClick={onHide}>Close</Button>
             </Modal.Footer>
         </Modal>
     );
@@ -47,7 +75,7 @@ const Analyzer = (props) => {
 
     const choose = (a, b) => {
         if (props.state == null) return b;
-        return props.state[a];
+        return props.state[a] ?? b;
     }
 
     const [variant, setVariant] = useState(choose("variant", null));
@@ -101,12 +129,6 @@ const Analyzer = (props) => {
 
     useEffect(() => {
 
-        fetch(endpoint + '/getVariantKeys').then(result => result.json()).then(data => {
-            setVariantKeys(data);
-        });
-        fetch(endpoint +'/getAllVariants').then(result => result.json()).then(data => {
-            setVariants(data);
-        });
         bsCustomFileInput.init();
         return () => {
             let v = {variant: variant, variants: variants, variantKeys: variantKeys, variantSelected: variantSelected, geneName: geneName, cancerName: cancerName, drugs: drugs,
@@ -125,13 +147,11 @@ const Analyzer = (props) => {
         if (props.state == null) return;
         setState(props.state);
         setVariant(props.state.variant);
-        setVariants(props.state.variants);
-        setVariantKeys(props.state.variantKeys);
         setVariantSelected(props.state.variantSelected);
         setGeneName(props.state.geneName);
         setCancerName(props.state.cancerName);
         setDrugs(props.state.drugs);
-        setVariantKeySelected(props.state.variantKeySelected);
+        setVariantKeySelected(props.state.variantKeySelected || "none");
         setArticleItem(props.state.articleItem);
         setArticleRecords(props.state.articleRecords);
         setArticle(props.state.article);
@@ -163,17 +183,13 @@ const Analyzer = (props) => {
             createVariantKey: createVariantKey, submitRun: submitRun, noteBox: noteBox, excluded: excluded, textPages: textPages, tier: tier,
             articlesTier1: articlesTier1, articlesTier2: articlesTier2, total: total, key: key};
         props.push(v);
-        fetch(endpoint + '/getVariantKeys').then(result => result.json()).then(data => {
-            setVariantKeys(data);
-        });
-        fetch(endpoint +'/getAllVariants').then(result => result.json()).then(data => {
-            setVariants(data);
-        });
+        reloadVariants();
     }, [props.flash]);
 
     const reloadVariants = () => {
         fetch(endpoint + '/getVariantKeys').then(result => result.json()).then(data => {
             setVariantKeys(data);
+            setVariantKeySelected(current => data.includes(current) ? current : "none");
         });
         fetch(endpoint +'/getAllVariants').then(result => result.json()).then(data => {
             setVariants(data);
@@ -215,7 +231,7 @@ const Analyzer = (props) => {
             setVariantSelected("");
         }
         else if (e.target.name === 'topArticles') {
-            setTopArticles(e.target.value);
+            setTopArticles(parseInt(e.target.value));
         }
         else if (e.target.name === 'textView') {
             setTextView(e.target.value);
@@ -223,19 +239,13 @@ const Analyzer = (props) => {
         }
     }
 
-    const getVariantOptions = () => {
-        if (variants.length > 0 && variantKeySelected === "none") return variants.map((v,i) => ({"value": v.descriptor, "label": v.descriptor + (v.total !== 0 && v.articlesTier1 != null && v.articlesTier1.length > 0 ? " (" + v.total + " found articles)" : " (not run/no articles)")}));
-        else if (variants.length > 0) return variants.filter(s => s.key === variantKeySelected).map((v,i) => ({"value": v.descriptor, "label": v.descriptor + (v.total !== 0 && v.articlesTier1 != null && v.articlesTier1.length > 0 ? " (" + v.total + " found articles)" : " (not run/no articles)")}));
-    }
-
-    const getVariantItems = () => {
-        if (variants.length > 0 && variantKeySelected === "none") return variants.map((v,i) => <option value={v.descriptor} key={`${i}`}>{v.descriptor + (v.articlesTier1 != null && v.articlesTier1.length > 0 ? " (" + v.total + " found articles)" : " (not run/no articles)")}</option>);
-        else if (variants.length > 0) return variants.filter(s => s.key === variantKeySelected).map((v,i) => <option value={v.descriptor} key={`${i}`}>{v.descriptor + (v.articlesTier1 != null && v.articlesTier1.length > 0 ? " (" + v.total + " found articles)" : " (not run/no articles)")}</option>);
-    }
-
-    const getVariantKeys = () => {
-        if (variantKeys.length > 0) return variantKeys.map((k,i) => <option value={k} key={`${i}`}>{k}</option>);
-    }
+    const variantOptions = useMemo(() => variants
+        .filter(v => v.descriptor && (variantKeySelected === "none" || v.key === variantKeySelected || v.keys?.includes(variantKeySelected)))
+        .map(v => ({
+            value: v.descriptor,
+            label: v.descriptor + (v.articlesTier1?.length && v.total ? " (" + v.total + " found articles)" : " (not run/no articles)")
+        }))
+        .sort((a, b) => a.value.localeCompare(b.value)), [variants, variantKeySelected]);
 
     const updateVariant = () => {
         if (article !== "" && variantSelected !== "" && variant !== null) {
@@ -386,14 +396,12 @@ const Analyzer = (props) => {
     }
 
     const submitJob = (single = true) => {
-        //console.log("Submit...");
-        if (single) {
-            fetch(endpoint+"/runVariant?descriptor="+encodeURIComponent(variantSelected))
-                .then(response => response.text()).then(data => {console.log(data); setJobModalShow(true);});
-        } else {
-            fetch(endpoint+"/runVariants/" + variantKeySelected)
-                .then(response => response.text()).then(data => {setJobName(data); setJobModalShow(true);});
-        }
+        const path = single ? "/runVariant?descriptor=" + encodeURIComponent(variantSelected)
+            : "/runVariants/" + encodeURIComponent(variantKeySelected);
+        fetch(endpoint + path).then(responseText).then(data => {
+            setJobName(single ? "" : data);
+            setJobModalShow(true);
+        }).catch(error => alert(error.message));
     }
 
     const escape = (s) => {
@@ -528,15 +536,17 @@ const Analyzer = (props) => {
         //console.log("ADDING ITEM");
         //console.log(formData);
 
-        fetch(endpoint + "/addVariants/"+createVariantKey, {method: "POST", body: formData}).then(response => response.text()).then(data => {
-            //console.log("Added");
-            //console.log(data);
-            setProcessing(false);
-            setCreateVariantKey("");
-            setUploadFiles(null);
-            setSubmitRun(false);
-            reloadVariants();
-        }).catch(error => alert(error));
+        fetch(endpoint + "/addVariants/" + encodeURIComponent(createVariantKey), {method: "POST", body: formData})
+            .then(responseText).then(data => {
+                if (data.startsWith("vrunning-")) {
+                    setJobName(data);
+                    setJobModalShow(true);
+                }
+                setCreateVariantKey("");
+                setUploadFiles(null);
+                setSubmitRun(false);
+                reloadVariants();
+            }).catch(error => alert(error.message)).finally(() => setProcessing(false));
     }
 
     const onFormSubmit = (e) => {
@@ -561,7 +571,7 @@ const Analyzer = (props) => {
     const downloadSpreadsheet = () => {
         let k = variantKeySelected;
         if (variantKeySelected === "none") k = "_no_key";
-        return endpoint + "/variants/download/autocuration" + k + ".xlsx";
+        return endpoint + "/variants/download/autocuration" + encodeURIComponent(k) + ".xlsx";
     }
 
     const redirectArticle = () => {
@@ -580,6 +590,7 @@ const Analyzer = (props) => {
 
     const oldScore = (pmid) => {
         let index = -1;
+	return "";
         if (variant.articlesTier1 != null && variant.articlesTier1.length > 0) variant.articlesTier1.forEach((x,i) => {if (pmid === x) index = i});
         if (index !== -1) return " (was alt:" + variant.scores1[index] + ", f:" + variant.keywordScores[index] + ", code:" + variant.scoreCode1[index] + ")";
         if (variant.articlesTier2 != null && variant.articlesTier2.length > 0) variant.articlesTier2.forEach((x,i) => {if (pmid === x) index = i});
@@ -588,23 +599,21 @@ const Analyzer = (props) => {
     }
 
     const handleQuestion = () => {
+        if (!question.trim()) return;
         setProcessingQuestion(true);
-        if (question === "") return;
         const body = {
             question: question,
             descriptor: variantSelected,
             additional: parseInt(additionalArticles),
         };
-        fetch(endpoint + '/variant/question', {method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)}).then(result => result.text()).then(data => {
-            setAnswer(data);
-            setProcessingQuestion(false);
-        });
+        fetch(endpoint + '/variant/question', {method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)}).then(responseText).then(setAnswer)
+            .catch(error => setAnswer(error.message)).finally(() => setProcessingQuestion(false));
     }
 
 
     return (
       <Container>
-          <Row className="justify-content-md-center">
+          {props.auth && <Row className="justify-content-md-center">
               <Card>
                   <Card.Header>Add new variants with a spreadsheet (.xlsx)</Card.Header>
                   <Card.Body>
@@ -626,20 +635,20 @@ const Analyzer = (props) => {
                       </Card.Text>
                   </Card.Body>
               </Card>
-          </Row>
+          </Row>}
           <hr/>
           <Row className="justify-content-md-center">
               <Col xs lg="3"><h4 className="justify-content-md-center">Load Existing Records</h4></Col> {geneName !== '' && <Col><Button size="sm" onClick={() => redirectGene()}>{geneName}</Button></Col>}
           </Row>
           <Row className="justify-content-md-center">
               <Col><FloatingLabel controlId="floatingSelect2" label="Filter alterations by key"><Form.Select id="kselect" name="variantKeySelected" onChange={(e) => changeEvent(e)} value={variantKeySelected}>
-                  <option value="none" key="-1">--Select a key below--</option>{getVariantKeys()}</Form.Select></FloatingLabel></Col>
+                  <option value="none">All alterations</option>{variantKeys.map(k => <option key={k} value={k}>{k}</option>)}</Form.Select></FloatingLabel></Col>
               <Col><FloatingLabel controlId="floatingSelect1" label="Pick alteration"><Form.Select id="vselect" name="variantSelected" onChange={(e) => changeEvent(e)} value={variantSelected}>
-                  <option value="" key="-1">--Select a variation below--</option>{getVariantItems()}</Form.Select></FloatingLabel></Col>
+                  <option value="" disabled>Choose an alteration</option>{variantOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</Form.Select></FloatingLabel></Col>
           </Row>
           <Row className="justify-content-md-center">
-              <Col><Button variant="dark" href={downloadSpreadsheet()} target="_blank" rel="noreferrer">Download Spreadsheet for Key</Button>{' '}<Button variant="dark" onClick={() => submitJob(false)}>Run Curation analysis for Key</Button></Col>
-              <Col>Or search for alteration by typing: <Select value={variantSelected} onChange={e => reactSelect(e)} options={getVariantOptions()}></Select></Col>
+              <Col><Button variant="dark" href={downloadSpreadsheet()} target="_blank" rel="noreferrer">{variantKeySelected === "none" ? "Download unkeyed variants" : "Download Spreadsheet for Key"}</Button>{' '}{props.auth && <Button variant="dark" onClick={() => submitJob(false)}>{variantKeySelected === "none" ? "Run analysis for unkeyed variants" : "Run Curation analysis for Key"}</Button>}</Col>
+              <Col>Or search for alteration by typing: <Select value={variantOptions.find(option => option.value === variantSelected) || null} onChange={reactSelect} options={variantOptions}></Select></Col>
           </Row>
           {variantSelected !== "" ?
           <>
@@ -674,7 +683,7 @@ const Analyzer = (props) => {
               <>
               <h3>{tiers[tier]}</h3>
               <ListGroup>
-                  {variant != null && variant.newScores != null && variant.newScores.slice(0,5).map((a, i) => (<ListGroup.Item key={`${i}`} active={article === strip(a.pmId)} action onClick={() => loadArticle(strip(a.pmId))}>{a.pmId + " [score: " + a.total + " alt: " + a.altScore + ", f: " + a.fscore + (a.total == a.altScore+a.fscore+20 ? ", gene: +20]" : "]") + oldScore(a.pmId)}</ListGroup.Item>))}
+                  {variant != null && variant.newScores != null && variant.newScores.slice(0,5).map((a, i) => (<ListGroup.Item key={`${i}`} active={article === strip(a.pmId)} action onClick={() => loadArticle(strip(a.pmId))}>{a.pmId + "   [score: " + a.total + " alt: " + a.altScore + ", f: " + a.fscore + (a.total == a.altScore+a.fscore+20 ? ", gene: +20]" : "]") + oldScore(a.pmId)}</ListGroup.Item>))}
               </ListGroup>
               </>: <Button onClick={() => submitJob()}>Process this variation</Button>}
           </Col>

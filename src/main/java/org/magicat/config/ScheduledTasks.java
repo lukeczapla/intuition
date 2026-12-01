@@ -55,35 +55,32 @@ public class ScheduledTasks {
     }
 */
 
-    @Scheduled(fixedDelay = 3000*3600)
-    public void checkArticles() {
+    @Scheduled(fixedDelay = 3 * 3600_000L)
+    public synchronized void checkArticles() {
         count++;
-        Optional<GlobalTimestamp> ogt = globalTimestampRepository.findById("articles");
-        if (updateArticles && count > 0 && ogt.isPresent() && ogt.get().getAfter().isBeforeNow()) {
-            log.info("{} - The aliens are landing! (UPDATING ARTICLES)", DateTime.now());
-            new Thread(() -> {
-                GlobalTimestamp gt = ogt.get();
-                int pageNumber = 0;
-                if (gt.getNotes() != null) {
-                    String notes = gt.getNotes();
-                    pageNumber = Integer.parseInt(notes.split(" ")[0])/50000;
-                    log.info("Got notes {}, page number is {}", notes, pageNumber);
-                } else {
-                    pageNumber = (int)(articleRepository.count() / 50000);
-                }
-                long oldTotal = articleRepository.count();
-                gt.setAfter(DateTime.now().plusDays(2));
-                globalTimestampRepository.save(gt);
-                articleService.updateArticlesPubmedRecent();
-                gt.setNotes(articleRepository.count() + " articles now in system, added " + (articleRepository.count()-oldTotal));
-                globalTimestampRepository.save(gt);
-                articleService.updateCitations(pageNumber, 50000);
-                articleService.addCitationRecords(pageNumber, 50000);
-                solrService.updateSolrArticles(pageNumber, 50000);
-            }).start();
-        }
+        if (!updateArticles || count == 0) return;
+        globalTimestampRepository.findById("articles")
+                .filter(timestamp -> timestamp.getAfter().isBeforeNow())
+                .ifPresent(this::refreshArticles);
     }
 
+    public synchronized void refreshArticles(GlobalTimestamp checkpoint) {
+        final int pageSize = 50000;
+        long before = articleRepository.count();
+        if (checkpoint.getNotes() == null) {
+            checkpoint.setNotes(before + " articles before update");
+            globalTimestampRepository.save(checkpoint);
+        }
+        int firstPage = Math.toIntExact(Long.parseLong(checkpoint.getNotes().split(" ")[0]) / pageSize);
+        articleService.updateArticlesPubmedRecent();
+        long after = articleRepository.count();
+        articleService.updateCitations(firstPage, pageSize);
+        articleService.addCitationRecords(firstPage, pageSize);
+        solrService.updateSolrArticles(firstPage, pageSize);
+        checkpoint.setNotes(after + " articles now in system, added " + (after - before));
+        checkpoint.setAfter(DateTime.now().plusDays(3));
+        globalTimestampRepository.save(checkpoint);
+    }
 
     static class Counter {
         public int x;

@@ -422,6 +422,7 @@ public class Test2 {
     void readArticle() throws IOException {
         BufferedReader reader = new BufferedReader(new FileReader("test.json"));
         String json = reader.readLine();
+        reader.close();
         Article a = Article.fromJSON(json);
         System.out.println(InstrumentationAgent.getObjectSize(a));
     }
@@ -484,6 +485,7 @@ public class Test2 {
             String result = TikaTool.parseDocument("28947956.pdf");
             System.out.println(result);
             output.println(result);
+            output.close();
         } catch (IOException e) {
         }
     }

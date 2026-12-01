@@ -233,6 +233,7 @@ public class ArticleQuery {
                         searchTerm += (searchTerm.length() == 0 ? word : " " + word);
                         if (searchTerm2 != null) searchTerm2 += (searchTerm2.length() == 0 ? word : " " + word);
                     } else {
+                        if (searchTerm2 == null) searchTerm2 = "";
                         searchTerm2 += (searchTerm2.length() == 0 ? word : " " + word);
                         nextWord = false;
                     }
@@ -260,6 +261,7 @@ public class ArticleQuery {
                         searchTerm += (searchTerm.length() == 0 ? word : " " + word);
                         if (searchTerm2 != null) searchTerm2 += (searchTerm2.length() == 0 ? word : " " + word);
                     } else {
+                        if (searchTerm2 == null) searchTerm2 = "";
                         searchTerm2 += (searchTerm2.length() == 0 ? word : " " + word);
                         nextWord = false;
                     }
@@ -276,7 +278,6 @@ public class ArticleQuery {
         Map<String, List<WordPair>> result = new TreeMap<>();
         try (BufferedReader TSVReader = new BufferedReader(new FileReader(f))) {
             String line = TSVReader.readLine();
-            int i = 0;
             while ((line = TSVReader.readLine()) != null) {
                 String[] items = line.split("\t");
                 List<WordPair> item = result.get(items[5]);
@@ -302,6 +303,7 @@ public class ArticleQuery {
             while (reader.ready()) {
                 drugs.add(reader.readLine());
             }
+            reader.close();
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -319,7 +321,6 @@ public class ArticleQuery {
         Map<String, List<WordPair>> result = new HashMap<>();
         try (BufferedReader TSVReader = new BufferedReader(new FileReader(f))) {
             String line = TSVReader.readLine();
-            int i = 0;
             while ((line = TSVReader.readLine()) != null) {
                 String[] items = line.split("\t");
                 List<WordPair> item = result.get(items[5]);
@@ -327,7 +328,6 @@ public class ArticleQuery {
                 if (item == null) item = new ArrayList<>();
                 item.add(new WordPair(items[7], items[9]));
                 result.put(items[5], item);
-
             }
         } catch (Exception e) {
             e.printStackTrace();

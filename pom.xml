@@ -14,7 +14,7 @@
         <maven.compiler.target>15</maven.compiler.target>
         <biojava.version>6.0.5</biojava.version>
         <springboot.version>2.6.4</springboot.version>
-        <pdfbox.version>3.0.7</pdfbox.version>
+        <pdfbox.version>2.0.37</pdfbox.version>
         <nd4j.backend>nd4j-native</nd4j.backend>
         <!-- <nd4j.backend>nd4j-cuda-10.0-platform</nd4j.backend> -->
         <nd4j.version>1.0.0-M1.1</nd4j.version>
@@ -175,7 +175,7 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
-            <version>1.18.22</version>
+            <version>1.18.34</version>
         </dependency>
         <dependency>
             <groupId>io.springfox</groupId>
@@ -339,6 +339,16 @@
     </dependencies>
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>org.apache.pdfbox</groupId>
+                <artifactId>pdfbox-tools</artifactId>
+                <version>${pdfbox.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.pdfbox</groupId>
+                <artifactId>xmpbox</artifactId>
+                <version>${pdfbox.version}</version>
+            </dependency>
             <dependency>
                 <groupId>com.google.guava</groupId>
                 <artifactId>guava</artifactId>

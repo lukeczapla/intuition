@@ -39,13 +39,24 @@ public class Pubmed {
         List<Integer> ids = new ArrayList<>();
         try {
             DocumentBuilderFactory builderFactory = DocumentBuilderFactory.newInstance();
+            builderFactory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
             DocumentBuilder builder = builderFactory.newDocumentBuilder();
             long currentmillis = System.currentTimeMillis();
             while (currentmillis - lastmillis < delay) {
                 currentmillis = System.currentTimeMillis();
             }
             lastmillis = currentmillis;
-            Document document = builder.parse("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=" + URLEncoder.encode(term, StandardCharsets.UTF_8)+ "&retmax=" + count + "&sort=" + (relevance ? "relevance" : "date"));
+            var connection = URI.create("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=" + URLEncoder.encode(term, StandardCharsets.UTF_8)+ "&retmax=" + count + "&sort=" + (relevance ? "relevance" : "date")).toURL().openConnection();
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(30000);
+            Document document;
+            try (var input = connection.getInputStream()) {
+                document = builder.parse(input);
+            }
+            if (!"eSearchResult".equals(document.getDocumentElement().getTagName())
+                    || document.getElementsByTagName("ERROR").getLength() > 0) {
+                throw new IOException("Invalid PubMed search response");
+            }
             XPath xPath = XPathFactory.newDefaultInstance().newXPath();
             NodeList nodeList = (NodeList) xPath.compile("//Id").evaluate(document, XPathConstants.NODESET);
             for (int i = 0; i < nodeList.getLength(); i++) {
@@ -53,7 +64,7 @@ public class Pubmed {
                 ids.add(Integer.parseInt(n.getTextContent()));
             }
         } catch (IOException | ParserConfigurationException | SAXException | XPathExpressionException e) {
-            e.printStackTrace();
+            throw new IllegalStateException("PubMed ID search failed", e);
         }
         return ids;
     }
@@ -61,6 +72,7 @@ public class Pubmed {
     public String getXML(List<Integer> ids) {
         StringBuilder xmlData = new StringBuilder();
         List<List<Integer>> partitions = Lists.partition(ids,200);
+        int retries = 0;
         for (int count = 0; count < partitions.size(); count++) {
             List<Integer> items = partitions.get(count);
             StringBuilder idList = new StringBuilder();
@@ -81,34 +93,24 @@ public class Pubmed {
                 }
                 lastmillis = currentmillis;
                 HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() != 200) throw new IOException("PubMed returned HTTP " + response.statusCode());
                 String result = response.body();
 
-                if (xmlData.length() == 0) {
-                    if (count == partitions.size() - 1) xmlData = new StringBuilder(result);
-                    else {
-                        if (!result.contains("</PubmedArticleSet>")) {
-                            count = -1;
-                            xmlData = new StringBuilder();
-                            continue;
-                        }
-                        xmlData = new StringBuilder(result.substring(0, result.indexOf("</PubmedArticleSet>")));
-                    }
-                } else {
-                    if (count == partitions.size() - 1) xmlData.append(result.substring(result.indexOf("<PubmedArticle>")));
-                    else {
-                        if (!result.contains("</PubmedArticleSet>")) {
-                            count = -1;
-                            xmlData = new StringBuilder();
-                            continue;
-                        }
-                        xmlData.append(result, result.indexOf("<PubmedArticle>"), result.indexOf("</PubmedArticleSet>"));
-                    }
-                }
-            } catch (URISyntaxException | IOException | InterruptedException e) {
-                e.printStackTrace();
-                // start over
-                count = -1;
-                xmlData = new StringBuilder();
+                String open = "<PubmedArticleSet>";
+                String close = "</PubmedArticleSet>";
+                int start = result.indexOf(open);
+                int end = result.lastIndexOf(close);
+                if (start < 0 || end < start + open.length()) throw new IOException("Incomplete PubMed XML response");
+                if (count == 0) xmlData.append(result, 0, start + open.length());
+                xmlData.append(result, start + open.length(), end);
+                if (count == partitions.size() - 1) xmlData.append(close);
+                retries = 0;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("PubMed retrieval interrupted", e);
+            } catch (URISyntaxException | IOException e) {
+                if (++retries >= 3) throw new IllegalStateException("PubMed retrieval failed after three attempts", e);
+                count--;
             }
         }
         return xmlData.toString();

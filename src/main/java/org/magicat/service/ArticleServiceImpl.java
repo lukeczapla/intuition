@@ -138,10 +138,11 @@ public class ArticleServiceImpl implements ArticleService {
                         + "/PMC" + PMCId + ".pdf"));
             } else log.info("No PMC PMC[PMCID].pdf file found");
             // check to see if any PDF files are in the folder!
-            Stream<Path> walk = Files.walk(Paths.get("PMC/" + pmId));
-            List<String> files = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).filter(s -> s.toLowerCase().endsWith(".pdf")).collect(Collectors.toList());
-            if (files.size() == 0) found = false;
-            else found = true;
+            try (Stream<Path> walk = Files.walk(Paths.get("PMC/" + pmId))) {
+                List<String> files = walk.filter(p -> !Files.isDirectory(p)).map(Path::toString).filter(s -> s.toLowerCase().endsWith(".pdf")).collect(Collectors.toList());
+                if (files.size() == 0) found = false;
+                else found = true;
+            }
         } catch (IOException e) {
             log.error("Failed with PMC retrieval: {}, continuing with DOI", e.getMessage());
         }
@@ -288,7 +289,7 @@ public class ArticleServiceImpl implements ArticleService {
                     //if (new File(XMLfile).delete()) log.info("Deleted XMLfile");
                 }
             } catch (Exception e) {
-                log.error(e.getMessage());
+                throw new IllegalStateException("Could not save citation records", e);
             }
         });
     }
@@ -355,22 +356,8 @@ public class ArticleServiceImpl implements ArticleService {
                     }
                 }
                 try {
-                    //if (runCount == 0) {
-                    boolean valid = false;
-                    do {
-                        try {
-                            PrintWriter out = new PrintWriter("pubmed_list.xml");
-                            out.println(pubmed.getXML(pmids));
-                            out.flush();
-                            out.close();
-                            // TO-DO verify
-                            //ProcessUtil.runScript("python3 python/pubmed_list.py " + items);
-                            setupProcess();
-                            valid = true;
-                        } catch (IOException e) {
-                            log.error("Error: {}", e.getMessage());
-                        }
-                    } while (!valid);
+                    java.nio.file.Files.writeString(java.nio.file.Path.of("pubmed_list.xml"), pubmed.getXML(pmids));
+                    setupProcess();
                     parser.DFSFast(parser.getRoot(), Tree.articleTreeNoCitations(), null);
                     /*} else {
                         ProcessUtil.runScript("python3 python/pubmed_list.py " + items);
@@ -379,7 +366,7 @@ public class ArticleServiceImpl implements ArticleService {
                     }*/
                     runCount++;
                 } catch (Exception e) {
-                    log.error("Error occurred: " + e.getMessage());
+                    throw new IllegalStateException("Could not process citation batch", e);
                 }
             }
             processArticles = Collections.synchronizedList(new ArrayList<>());//Collections.synchronizedList(new ArrayList<>());
@@ -438,12 +425,14 @@ public class ArticleServiceImpl implements ArticleService {
         pubmed.relevance = relevance;
         try {
             Thread.sleep(200);
-            PrintWriter out = new PrintWriter(XMLFile);
-            out.println(pubmed.getXML(pubmed.getIds(term, size)));
-            out.flush();
-            out.close();
-        } catch (FileNotFoundException | InterruptedException e) {
-            log.error("Exception occurred during XML retrieval: {}", e.getMessage());
+            List<Integer> ids = pubmed.getIds(term, size);
+            if (ids.isEmpty()) return "";
+            java.nio.file.Files.writeString(java.nio.file.Path.of(XMLFile), pubmed.getXML(ids));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("PubMed search interrupted", e);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
         return XMLFile;
         /*
@@ -510,32 +499,32 @@ public class ArticleServiceImpl implements ArticleService {
     public void runSearches(List<String> terms, int size) {
         // ensures that any error from throttling at the beginning is evenly distributed to average out over 2-3 iterations (4-6 days):
         Collections.shuffle(terms);
-        if (indexArticles()) {
-            // 8 processes allowed into the system for less traffic, less failures
-            final Semaphore concurrentDFSExecutions = new Semaphore(8);
-            terms.parallelStream().forEach((g) -> {
-                String XMLFile = "";
-                synchronized (this) {
-                    try {
-                        TimeUnit.MILLISECONDS.sleep(100);
-                    } catch (InterruptedException e) {
-                        log.error("Somebody woke up the monster while sleeping, beware!");
-                    }
-                    XMLFile = runSearchPubmed(g, size);
-                }
-
-                log.info(g);
-
-                concurrentDFSExecutions.acquireUninterruptibly();
+        if (!indexArticles()) throw new IllegalStateException("Could not initialize article parser");
+        // 8 processes allowed into the system for less traffic, less failures
+        final Semaphore concurrentDFSExecutions = new Semaphore(8);
+        terms.parallelStream().forEach((g) -> {
+            String XMLFile = "";
+            synchronized (this) {
                 try {
-                    if (XMLFile.length() > 0) runSearchCompleteParallel(XMLFile);
-                } finally {
-                    concurrentDFSExecutions.release();
+                    TimeUnit.MILLISECONDS.sleep(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("PubMed search interrupted", e);
                 }
-                //XMLFile = runSearchPubmed(g, size);
-                //if (XMLFile.length() > 0) runSearchCompleteParallel(XMLFile);
-            });
-        }
+                XMLFile = runSearchPubmed(g, size);
+            }
+
+            log.info(g);
+
+            concurrentDFSExecutions.acquireUninterruptibly();
+            try {
+                if (XMLFile.length() > 0) runSearchCompleteParallel(XMLFile);
+            } finally {
+                concurrentDFSExecutions.release();
+            }
+            //XMLFile = runSearchPubmed(g, size);
+            //if (XMLFile.length() > 0) runSearchCompleteParallel(XMLFile);
+        });
     }
 
     @Override
@@ -579,8 +568,7 @@ public class ArticleServiceImpl implements ArticleService {
     void populateGenesRecent() {
         Optional<ProjectList> opl = projectListRepository.findById("geneSearchList");
         if (opl.isEmpty()) {
-            log.error("CANNOT FIND THE geneSearchList IN THE ProjectLists COLLECTION");
-            return;
+            throw new IllegalStateException("Missing geneSearchList in ProjectLists");
         }
         ProjectList projectList = opl.get();
         List<String> terms = new ArrayList<>();
@@ -668,8 +656,7 @@ public class ArticleServiceImpl implements ArticleService {
             //p2.reload(XMLFile);
             p2.DFSFast(p2.getRoot(), Tree.articleTree(), null);
         } catch (NoSuchFieldException|IllegalAccessException|ParserConfigurationException|SAXException|IOException e) {
-            log.error("Error during parsing XML file");
-            log.error(e.getMessage());
+            throw new IllegalStateException("Could not parse " + XMLFile, e);
         }
         new File(XMLFile).delete();
     }

@@ -229,8 +229,8 @@ public class Test1 {
         if (list.size() > 0) {
             log.info("{} items", list.size());
             for (SolrDocument sd : list) {
-                ArrayList t = (ArrayList)sd.get("text");
-                String text = (String)t.get(0);
+                ArrayList<String> t = (ArrayList<String>)sd.get("text");
+                String text = t.get(0);
                 if (text.contains("2*")) System.out.println("FOUND: " + text);
                 else System.out.println("Article doesn't have the item!");
             }
@@ -253,7 +253,7 @@ public class Test1 {
                 }
             variantRepository.save(v);
         }
-        variants = variantRepository.findAllByKey("AKTtest");
+        variants = variantRepository.findAllByKey("Rare AKT1-AKT3");
         for (Variant v : variants) {
             if (v.getScoreCode1() != null && v.getScoreCode1().size() > 0)
                 for (int i = 0; i < v.getScoreCode1().size(); i++) {
@@ -595,7 +595,7 @@ public class Test1 {
 
         fullTexts.parallelStream().forEach(f -> {
             try {
-                SolrDocumentList documentList = solrClientTool.find("knowledge", "attr_fileurl:\"https://aimlcoe.mskcc.org/knowledge/getPDF/" + f.getPmId() + ".pdf\"");
+                SolrDocumentList documentList = solrClientTool.find("knowledge", "attr_fileurl:\"https://curationsystem.org/intuition/getPDF/" + f.getPmId() + ".pdf\"");
                 if (documentList.size() > 1) {
                     log.info("Two duplicated items in URL {}", f.getPmId());
                     for (int i = documentList.size() - 1; i >= 1; i--) {
@@ -626,9 +626,10 @@ public class Test1 {
                 Variant variant = new Variant();
                 variant.setGene(line[0]);
                 variant.setMutation(line[1]);
-                variant.setKey("AKTtest");
+                variant.setKey("Rare AKT1-AKT3");
                 variantRepository.save(variant);
             }
+            scan.close();
         } catch (IOException e) {
             log.error(e.getMessage());
         }
@@ -728,7 +729,7 @@ public class Test1 {
 
     @Test
     public void testAnalyticSearch() throws IOException {
-        Files.write(Paths.get("akt123.xlsx"), variantService.createVariantSpreadsheet(variantRepository.findAllByKey("AKTtest")));//.processSpreadsheet("oncokb_braf_tp53_ros1_pmids.xlsx"));
+        Files.write(Paths.get("akt123.xlsx"), variantService.createVariantSpreadsheet(variantRepository.findAllByKey("Rare AKT1-AKT3")));//.processSpreadsheet("oncokb_braf_tp53_ros1_pmids.xlsx"));
     }
 
     @Test
@@ -780,7 +781,7 @@ public class Test1 {
                     }
                 }
             }
-
+            scan.close();
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -1000,7 +1001,7 @@ public class Test1 {
         List<Variant> variant3 = variantRepository.findAllByGene("AKT3");
         variants.addAll(variant2);
         variants.addAll(variant3);
-        variants = variants.stream().filter(v -> v.getKey() != null && v.getKey().equals("AKTtest")).collect(Collectors.toList());
+        variants = variants.stream().filter(v -> v.getKey() != null && v.getKey().equals("Rare AKT1-AKT3")).collect(Collectors.toList());
         System.out.println(variants);
         byte[] result = analyticsService.processVariants(variants);
         try {
@@ -1085,7 +1086,7 @@ public class Test1 {
 
     @Test
     public void countSuccesses() {
-        List<Variant> variants = variantRepository.findAllByKey("AAVariants");
+        List<Variant> variants = variantRepository.findAllByKey("Sets 2021");
         int text = (int)variants.stream().filter(v -> v.getConsensusPMIds() != null && !v.getConsensusPMIds().equals("")).count();
         int text2 = (int)variants.stream().filter(v -> v.getAutomatedPMIds() != null && !v.getAutomatedPMIds().equals("")).count();
         int text3 = (int)variants.stream().filter(v -> v.getConsensusPMIds() != null && v.getConsensusPMIds().split(",").length > 9).count();
@@ -1316,7 +1317,7 @@ public class Test1 {
 
     @Test
     public void runNewSpreadsheetVariant() {
-        List<Variant> variants = variantRepository.findAllByKey("AKTtest");
+        List<Variant> variants = variantRepository.findAllByKey("Rare AKT1-AKT3");
         analyticsService.processVariants(variants);
     }
 
@@ -1346,6 +1347,7 @@ public class Test1 {
                             fullTextService.addArticle(pmid);
                         }
                     }
+                    walk.close();
                 }
             } catch (IOException e) {
                 e.printStackTrace();
@@ -1618,7 +1620,7 @@ public class Test1 {
     void nameVariants() {
         List<Variant> variants = variantRepository.findAllKeyless();
         for (Variant v : variants) {
-            v.setKey("AAVariants");
+            v.setKey("Sets 2021");
         }
         variantRepository.saveAll(variants);
     }
@@ -1686,8 +1688,8 @@ public class Test1 {
         //log.info("{} items pulled from projectLists records", pl.size());
                   //Variant v = variantRepository.findByDescriptor("BRAF:G469A::");  // G469A D594G T599I
         List<Variant> variants = variantRepository.findAll();
-        //variants.addAll(variantRepository.findAllByKey("AKTtest"));
-        //variants.addAll(variantRepository.findAllByKey("AAVariants"));
+        //variants.addAll(variantRepository.findAllByKey("Rare AKT1-AKT3"));
+        //variants.addAll(variantRepository.findAllByKey("Sets 2021"));
         //analyticsService.scoreKeywords(variants, pl, false, true);
         variantService.rescoreArticlesHongxin(variants);
         int[] countAlt = new int[11];
@@ -2338,6 +2340,7 @@ public class Test1 {
           String line = scan.nextLine();
           if (line.length() > 0) genes.add(line);
       }
+      scan.close();
       int i = 0;
       for (String gene: genes) {
           if (i != 0) System.out.print(",");
@@ -2388,7 +2391,7 @@ public class Test1 {
 
     @Test
     void testHumanCurated() {
-        variantService.getHumanCuratedPDFs(variantRepository.findAllByKey("AAVariants"));
+        variantService.getHumanCuratedPDFs(variantRepository.findAllByKey("Sets 2021"));
         variantService.getHumanCuratedPDFs(variantRepository.findAllByKey("hongxin1"));
     }
 
